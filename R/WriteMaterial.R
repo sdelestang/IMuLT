@@ -240,6 +240,9 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   write("# Parameter Par_cnt Estpar_cnt Estimate SD Gradient lwrBound uprBound PriorType PriorMean PriorSD Initial Link",OutputFile,append=T)
   ParName <- names(pin)
   Ipnt <- 0; Iqnt <- 0
+  # Unique names for each estimated parameter (same order as SDrep$cov.fixed);
+  # used to label the correlation matrix. Kept separate from Ipnt, which is reused below.
+  est_names <- character(0)
   write("# parameters",ParFileName)
   write("# dummy",ParFileName,append=T)
   write("0",ParFileName,append=T)
@@ -287,6 +290,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
         if (ThePar$Phase[Ipar] > 0)
         {
           Ipnt <- Ipnt + 1;
+          est_names[Ipnt] <- paste0(ParName, "_", Ipar)
           xx <- paste(ParName,"_",Ipar," ",Iqnt," ",Ipnt," ",
                       stdrep[Ipnt,1]," ",stdrep[Ipnt,2]," ",as.vector(grad)[Ipnt]," ",
                       ThePar$Bnd[Ipar,1]," ",ThePar$Bnd[Ipar,2]," ",
@@ -944,8 +948,10 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   if (!is.null(SDrep$cov.fixed)) {
     cormat <- tryCatch(cov2cor(SDrep$cov.fixed), error = function(e) NULL)
     if (!is.null(cormat) && !any(is.na(cormat)) && dim(cormat)[1]>1) {
-      par_names <- names(best)
-      if (is.null(par_names)) par_names <- paste0("Par_", 1:ncol(cormat))
+      # Label with the same names as the parameter table (e.g. RecDevs_12). Don't rely on
+      # names(best): TMB repeats block names for vector parameters, giving duplicate
+      # row names that read.csv(row.names = 1) rejects in MakeOutPut.
+      par_names <- if (length(est_names) == ncol(cormat)) est_names else paste0("Par_", 1:ncol(cormat))
       rownames(cormat) <- colnames(cormat) <- par_names
       # Write high correlations to Output.RL
       write("\n# Parameter correlations (|r| > 0.85)", OutputFile, append = T)

@@ -1185,8 +1185,16 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
   NeglogLikelihood = 0;
 
   int Iarea, Idata,Iyr;
-  Type Obs,CV,ncnt,SS,Residual;
+  Type Obs,CV,CVmeas,Sproc,ncnt,SS,Residual;
   vector<Type> qestLar(dat.Narea);
+
+  // Post-settlement process error (LarProcSD, by area, RECRUITSPEC.DAT puerulus block col 9).
+  // Specified on the log-RECRUITMENT scale, so it does not change when PuerPowPars (p) changes.
+  // Lognormal option: predicted log puerulus = log q + log(R)/p, so a recruitment-scale SD of
+  // Sproc becomes Sproc/p on the puerulus scale, giving CVeff = sqrt(CVmeas^2 + (Sproc/p)^2).
+  // CVeff is used in the analytic q and the residual, and log(CVeff/CVmeas) is added per point
+  // (needed once CVeff depends on the estimated p). Sproc = 0 reproduces the old likelihood exactly.
+  // Normal option (LarvalLikeOpt != 0) is unchanged: LarProcSD is ignored there.
 
   if(thedata.NLarvalData>0){
     for (Iarea=0;Iarea<dat.Narea;Iarea++){
@@ -1199,6 +1207,7 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
     for (Iarea=0;Iarea<dat.Narea;Iarea++)
     {
       // Calculate the q-value
+      Sproc = thedata.LarProcSD(Iarea);
       qestLar(Iarea) = 0;
       ncnt = 0;
       for (Idata=0;Idata<thedata.NLarvalData;Idata++)
@@ -1207,7 +1216,10 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
           Iyr = thedata.Lar_dataI(Idata,1)+thedata.Larval_Offset;
           Obs = thedata.Lar_dataR(Idata,0);
           if (thedata.LarvalLikeOpt == 0)
-            CV = thedata.Lar_dataR(Idata,1)/Obs;
+          {
+            CVmeas = thedata.Lar_dataR(Idata,1)/Obs;
+            CV = sqrt(CVmeas*CVmeas + square(Sproc/PuerPowPars(Iarea)));
+          }
           else
             CV = thedata.Lar_dataR(Idata,1);
           if (Iyr < dat.BurnIn+dat.Nyear+dat.Nproj)
@@ -1238,7 +1250,10 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
           Iyr = thedata.Lar_dataI(Idata,1)+thedata.Larval_Offset;
           Obs = thedata.Lar_dataR(Idata,0);
           if (thedata.LarvalLikeOpt == 0)
-            CV = thedata.Lar_dataR(Idata,1)/Obs;
+          {
+            CVmeas = thedata.Lar_dataR(Idata,1)/Obs;
+            CV = sqrt(CVmeas*CVmeas + square(Sproc/PuerPowPars(Iarea)));
+          }
           else
             CV = thedata.Lar_dataR(Idata,1);
           if (Iyr < dat.BurnIn+dat.Nyear+dat.Nproj)
@@ -1250,6 +1265,7 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
               Residual = (Obs - qestLar(Iarea)*PuerulusByArea(Iarea,Iyr))/CV;
             PredLarval(Idata,1) = Residual;
             SS += Residual*Residual/2.0;
+            if (thedata.LarvalLikeOpt == 0) SS += log(CV) - log(CVmeas);   // normalising term; 0 when Sproc = 0
           }
         }
       LarvalLikeComps(Iarea) = SS;
@@ -2157,6 +2173,7 @@ Type objective_function<Type>::operator() ()
   DATA_INTEGER(NLarvalData); thedata.NLarvalData = NLarvalData;
   DATA_IMATRIX(Lar_dataI); thedata.Lar_dataI = Lar_dataI;
   DATA_MATRIX(Lar_dataR); thedata.Lar_dataR = Lar_dataR;
+  DATA_VECTOR(LarProcSD); thedata.LarProcSD = LarProcSD;          // post-settlement process SD by area (log-recruitment scale)
   DATA_ARRAY(EnvData); thedata.EnvData = EnvData;
   DATA_INTEGER(IsTagData); thedata.IsTagData = IsTagData;
   DATA_INTEGER(NtagGroups); thedata.NtagGroups = NtagGroups;
@@ -3257,6 +3274,8 @@ Type objective_function<Type>::operator() ()
     REPORT(TempMParPriorPen);
     REPORT(MoveParPriorPen);
     REPORT(MovePen);
+    REPORT(LarParPriorPen);
+    REPORT(RecSpat_Penal);
 
 
     REPORT(MainPars);

@@ -151,6 +151,7 @@ struct TheData{
   int NLarvalData;
   matrix<int> Lar_dataI;
   matrix<Type> Lar_dataR;
+  vector<Type> LarProcSD;      // post-settlement process SD by area (log-recruitment scale); 0 = off
   array<Type> EnvData;
   int IsTagData;
   Type InitialLoss;

@@ -1347,6 +1347,7 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
       print(paste(unnam[iii], length(num[nam == unnam[iii]]), "parameters"))
 
     ## Build AD model
+    if (is.null(Data$LarProcSD)) Data$LarProcSD <- rep(0, Data$Narea)   # older Data objects: no process error
     model <- MakeADFun(Data, parameters, map = RunSpecs$map,
                        DLL = "IMuLT", silent = TRUE)
 

@@ -1751,10 +1751,19 @@ ReadRecruitFile <- function(RecruitFile,GeneralSpecs)
   # Larval / puerulus conditions
   Index <- MatchTable(RecruitFile,Char1="#",Char2="Puerulus",Char3="Power");
   npars <- as.numeric(RecruitFile[Index+1,1])
+  # Optional column 9: post-settlement process SD (log-recruitment scale) for each puerulus area.
+  # Missing / non-numeric (e.g. the start of a '# comment') -> 0, which leaves the likelihood unchanged.
+  LarProcSD <- rep(0, GeneralSpecs$Narea)
   if(npars>0){
   LarparsLink <- as.numeric(RecruitFile[(Index+3):(Index+npars+2),5])
   LarparsPrior <- apply(as.matrix(RecruitFile[(Index+3):(Index+npars+2),6:8]),2,as.numeric)
+  if (ncol(RecruitFile) >= 9) {
+    tmp <- suppressWarnings(as.numeric(RecruitFile[(Index+3):(Index+npars+2),9]))
+    tmp[is.na(tmp)] <- 0
+    LarProcSD[seq_len(min(npars, GeneralSpecs$Narea))] <- tmp[seq_len(min(npars, GeneralSpecs$Narea))]
+  }
   } else {LarparsLink <- 0; LarparsPrior <- matrix(c(0,0,0),ncol=3) }
+  write(paste("Puerulus process SD (log-recruitment scale):", paste(LarProcSD, collapse=" ")),EchoFile,append=T)
 
   Index <- MatchTable(RecruitFile,Char1="#",Char2="Bias",Char3="ramp")+1;
   Bias_Ramp_Yr1 <- as.numeric(RecruitFile[Index,1])-GeneralSpecs$Year1;
@@ -1779,6 +1788,7 @@ ReadRecruitFile <- function(RecruitFile,GeneralSpecs)
   ReturnObj$RecparsPrior <- RecparsPrior
   ReturnObj$LarparsLink <- LarparsLink
   ReturnObj$LarparsPrior <- LarparsPrior
+  ReturnObj$LarProcSD <- LarProcSD
   ReturnObj$Bias_Ramp_Yr1  <- Bias_Ramp_Yr1;
   ReturnObj$Bias_Ramp_Yr2  <- Bias_Ramp_Yr2;
   ReturnObj$Bias_Ramp_Yr3  <- Bias_Ramp_Yr3;

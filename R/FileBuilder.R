@@ -1094,10 +1094,20 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
            "\t#ramp_start\tfull_start\tfull_end\tramp_end\n")
 
   if(suppressWarnings(!is.null(readWorkbook(wb,sheet='PuerulusPar', startRow = 3)))){
-    puerpar <- readWorkbook(wb,sheet='PuerulusPar', startRow = 2) %>% mutate(description=paste('#', description))
-    tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",nrow(puerpar),"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd\n")
+    puerpar <- readWorkbook(wb,sheet='PuerulusPar', startRow = 2)
+    # Optional ProcSD column (post-settlement process SD, log-recruitment scale). Found by name so it can sit
+    # anywhere in the sheet; missing column or blank cells -> 0 (no process error, old behaviour).
+    # Written as column 9, before the '#' description, which is where ReadRecruitFile() looks for it.
+    pcol <- grep("^procsd$|^proc_sd$|^processsd$", tolower(gsub("[ .]", "", names(puerpar))))
+    ProcSD <- if (length(pcol)) suppressWarnings(as.numeric(puerpar[[pcol[1]]])) else rep(0, nrow(puerpar))
+    ProcSD[is.na(ProcSD)] <- 0
+    dcol <- grep("^description$", tolower(names(puerpar)))
+    desc <- if (length(dcol)) puerpar[[dcol[1]]] else rep("", nrow(puerpar))
+    base <- puerpar[, setdiff(seq_along(puerpar), c(pcol, dcol))[1:8], drop = FALSE]   # lower..Priorsd
+    puerpar <- data.frame(base, ProcSD = ProcSD, description = paste('#', desc))
+    tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",nrow(puerpar),"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd, process SD (log-recruitment scale; 0 = none)\n")
     for(a in 1:nrow(puerpar)){ tmp <- c(tmp, paste(puerpar[a,],collapse = "\t"), "\n") }} else {
-      tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",0,"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd\n")
+      tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",0,"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd, process SD (log-recruitment scale; 0 = none)\n")
     }
 
   tmp <- c(tmp, "\n# Final check\n123456")

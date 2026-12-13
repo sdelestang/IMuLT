@@ -376,19 +376,51 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   tmp <- c(tmp, wei$value[wei$form=='global' & wei$type%in%c('tag2','tag_move')], "\t\t# Weight on Tag data for movement\n")
 
   wei %<>% filter(form=='individual')  ## These are pre specified in the doc.  also need to get printout if this exists
-  wei %<>% mutate(type2=case_when(type=='cpue'~1,type=='numbers'~2,type=='length'~3,type=='larvae'~4), codeout = '#', id2 = paste(id,type)) %>% dplyr::select(type2, fleet, tstep, sex, value, codeout, id2) %>% mutate(fleet=fleet-1)
-  ## Add a line for every LF by sex and fleet for francis weightings later
+  ## Sex column: F = female, M = male, C / blank / -1 = both (all written 0-based / -1 as the model expects).
+  ## Numeric 0/1 are passed through unchanged (0-based) as before.
+  wsex <- function(x) {
+    x <- trimws(toupper(as.character(x)))
+    out <- suppressWarnings(as.numeric(x))
+    out[x %in% c("F", "FEMALE")] <- 0
+    out[x %in% c("M", "MALE")]   <- 1
+    out[x %in% c("C", "B", "BOTH", "") | is.na(x)] <- -1
+    if (any(is.na(out))) stop("Weights sheet: unrecognised sex value(s): ",
+                              paste(unique(x[is.na(out)]), collapse = ", "))
+    out
+  }
+  wei %<>% mutate(type2=case_when(type=='cpue'~1,type=='numbers'~2,type=='length'~3,type=='larvae'~4), codeout = '#', id2 = paste(id,type),
+                  tstep = ifelse(is.na(suppressWarnings(as.numeric(tstep))), -1, as.numeric(tstep)),
+                  sex = wsex(sex)) %>%
+    dplyr::select(type2, fleet, tstep, sex, value, codeout, id2) %>% mutate(fleet=fleet-1)
+  ## Add a line for every LF by sex and fleet for francis weightings later (default 1)
   lenw <- len %>% group_by(Fleet,Sex) %>% summarise(num=sum(Samp),.groups = "drop_last") %>% mutate(type2=3, fleet=Fleet-1, tstep=-1, sex=Sex-1, value=1, codeout='#')
   lenw$fleettype <- fleets$group[match(lenw$Fleet, fleets$fleet)]
   lenw %<>% mutate(id2=paste(fleettype , Fleet, 'ifreq')) %>% ungroup() %>% dplyr::select(type2,fleet,tstep,sex,value,codeout,id2)
-  ## Look for Length tuning file
+  ## Look for Length tuning file (overrides the default 1s)
   if(max("Length_freq_tunings.csv" %in%list.files(path = paste0(floc,'/Output')))==1){
-    lenw <- read.csv(paste0(floc,'/Output/Length_freq_tunings.csv')) %>% mutate(type2=3,tstep= -1,codeout='#',id2='Length-Freq from tuning file',value=scale, fleet=fleet-1,sex=sex-1) %>% dplyr::select(type2,fleet,tstep,sex, value,codeout,id2)
+    tun <- read.csv(paste0(floc,'/Output/Length_freq_tunings.csv'))
+    k <- match(paste(lenw$fleet, lenw$sex), paste(tun$fleet-1, tun$sex-1))
+    lenw$value[!is.na(k)] <- tun$scale[k[!is.na(k)]]
+    lenw$id2[!is.na(k)]   <- paste(lenw$id2[!is.na(k)], '(tuning file)')
   }
-  if(exists('lenw')) {
-    wei %<>% filter(type2!=3)
-    wei <- rbind(wei,lenw)
+  ## Individual length rows in the Weights sheet override both (sex C/-1 = both sexes of that fleet)
+  wlen <- wei %>% filter(type2==3)
+  if (nrow(wlen) > 0) {
+    used <- rep(FALSE, nrow(wlen))
+    for (i in seq_len(nrow(wlen))) {
+      hit <- lenw$fleet == wlen$fleet[i] & (wlen$sex[i] == -1 | lenw$sex == wlen$sex[i])
+      if (any(hit)) {
+        lenw$value[hit] <- wlen$value[i]
+        lenw$id2[hit]   <- paste(lenw$id2[hit], '(Weights sheet)')
+        used[i] <- TRUE
+      }
+    }
+    if (any(!used))
+      warning("Weights sheet: length weight(s) for fleet/sex with no length data ignored: ",
+              paste0("fleet ", wlen$fleet[!used]+1, " sex ", wlen$sex[!used], collapse = "; "))
   }
+  wei %<>% filter(type2!=3)
+  wei <- rbind(wei,lenw)
 
   tmp <- c(tmp, "\n# Weights by fleet (Type: 1=cpue,2=numbers,3=length;4=larvae;) - Can tweak by Fleet and index.  See values to -1 for them to encompass all options.  e.g. time-step set to -1 covers all timesteps. our fleets\n# Type\tFleet\tTime-step\tsex\n")
   tmp <- c(tmp, nrow(wei), "\t# set to number of individual weights defined below - 0 would define no individual weights\n")

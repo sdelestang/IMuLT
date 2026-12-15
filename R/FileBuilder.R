@@ -1089,15 +1089,26 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   tmp <- c(tmp, "\n# Recruitment fractions use prespecified (0) or calculate from parameters (1). If pre-specified need to code out parameters #\n")
   tmp <- c(tmp, paste(usepar, "\t# Use parameters 0 = No, 1 = Yes.\n"))
 
-  tmp <- c(tmp, "\n# Number of pre-specified recruitment functions\n",max(areas$recruitarea)*length(sexs),"\n")
+  tmp <- c(tmp, "\n# Number of pre-specified recruitment functions\n",nsizecomp,"\n")
   tmp <- c(tmp, "# Prespecified recruitment fractions (based on mean CL + SD of lobster at the start of the year age 3)\n")
 
-  recdist <- rec %>% dplyr::select(starts_with('Prespecified'))
-  recdist <- recdist[!is.na(recdist[,1]),]
-  ## Trim in case more info has been added but we want only have minimal size dist for recruitment, i.e. same size comp for all areas
-  if(nrow(recdist)!=nsizecomp) warning("Number of predetermined size at recruitment does not match recruitment areas defined in Area tab. \nThey have been truncated.")
-  recdist <- recdist[1:nsizecomp,]
-  for(i in 1:nrow(recdist)){ tmp <- c(tmp,paste(recdist[i,],collapse = "\t"),"\n")  }
+  ## Pre-specified size-at-recruitment rows are only read when Use Parameters = 0. With Use Parameters = 1 the
+  ## model calculates the fractions from the size-at-recruitment parameters below (ReadMaterial skips these rows),
+  ## so nothing is needed in the workbook and none are written.
+  if (as.numeric(usepar) == 0) {
+    recdist <- rec %>% dplyr::select(starts_with('Prespecified'))
+    if (ncol(recdist) == 0) stop("Recruitment sheet: 'Use Parameters' = 0 but there are no 'Prespecified' columns.", call. = FALSE)
+    recdist <- recdist[!is.na(recdist[,1]), , drop = FALSE]
+    if (nrow(recdist) < nsizecomp)
+      stop("Recruitment sheet: 'Use Parameters' = 0 needs ", nsizecomp, " 'Prespecified' rows (",
+           nsizecomp/length(sexs), " recruit areas x ", length(sexs), " sexes); ", nrow(recdist), " supplied.", call. = FALSE)
+    ## Trim in case more info has been added but we want only have minimal size dist for recruitment, i.e. same size comp for all areas
+    if (nrow(recdist) > nsizecomp) warning("More 'Prespecified' rows than recruit areas x sexes in the Area tab; extra rows dropped.")
+    recdist <- recdist[1:nsizecomp, , drop = FALSE]
+    for(i in 1:nrow(recdist)){ tmp <- c(tmp,paste(recdist[i,],collapse = "\t"),"\n")  }
+  } else {
+    tmp <- c(tmp, "# (not used: fractions calculated from the size-at-recruitment parameters)\n")
+  }
 
   tmp <- c(tmp, "\n#  Recuitment1 parameters\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd::\t Number of recruitment size parameter pairs (mean+sd) must match Number of pre-specified recruitment functions above.\n")
 

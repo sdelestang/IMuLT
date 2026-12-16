@@ -119,7 +119,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   times <- readWorkbook(wb,sheet='Times', startRow = 2)
   fleets <- readWorkbook(wb,sheet='Fleetcode', startRow = 2)
   effic <- readWorkbook(wb,sheet='EfficiencyCreep', startRow = 2)
-  migrate <- readWorkbook(wb,sheet='Migrate', startRow = 2)
+  migrate <- readWorkbook(wb,sheet='Migrate', startRow = 2) %>% filter(!is.na(Season), !is.na(Age))   # ignore stray notes below the table
   zones <- length(unique(areas$ManageZone))
   area <- areas %>% group_by(ManageZone) %>% reframe(newarea=unique(AreaCode))
   (zoneareas <- split(area$newarea, area$ManageZone))
@@ -228,7 +228,23 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     FixedSigmaCpue <- rep(0, length(unique(Udat$CpueInd)))
   }
 
-  Udat %<>% mutate(Sex=adjsex(Sex,nsex,section='CPUE')) %>% dplyr::select(-Metric, -any_of("Fixsigma"))
+  ## Shared sigma by index (optional 'SigmaGroup' column; indices with the same non-blank SigmaGroup share one sigma,
+  ## e.g. the female and male series of a survey. Blank/NA/missing = the index has its own sigma.)
+  if ("SigmaGroup" %in% names(Udat)) {
+    sgrp <- Udat %>% mutate(SigmaGroup = trimws(as.character(SigmaGroup)), SigmaGroup = ifelse(is.na(SigmaGroup) | SigmaGroup %in% c("", "NA"), NA, SigmaGroup)) %>%
+      group_by(CpueInd) %>% summarise(nval = n_distinct(SigmaGroup), SigmaGroup = first(SigmaGroup), .groups = "drop") %>% arrange(CpueInd)
+    if (any(sgrp$nval > 1)) stop("CPUE sheet: 'SigmaGroup' must be a single value per index; indices with multiple values: ",
+                                 paste(sgrp$CpueInd[sgrp$nval > 1], collapse = ", "), call. = FALSE)
+    skey <- ifelse(is.na(sgrp$SigmaGroup), paste0("own_", sgrp$CpueInd), paste0("grp_", sgrp$SigmaGroup))
+    SigmaTreat <- match(skey, unique(skey)) - 1
+    ## Shared-sigma indices must agree on Fixsigma
+    badfix <- tapply(FixedSigmaCpue, SigmaTreat, function(v) length(unique(v)) > 1)
+    if (any(badfix)) stop("CPUE sheet: indices sharing a 'SigmaGroup' must have the same 'Fixsigma'.", call. = FALSE)
+  } else {
+    SigmaTreat <- seq_along(unique(Udat$CpueInd)) - 1
+  }
+
+  Udat %<>% mutate(Sex=adjsex(Sex,nsex,section='CPUE')) %>% dplyr::select(-Metric, -any_of(c("Fixsigma", "SigmaGroup")))
   SigmaCpueCeiling <- EstimateCpueSigmaCeiling(Udat)
   ## Make cpuenumbers unique for every sex, fleet, unique index
   Udat %<>% mutate(CpueInd=CpueInd-min(CpueInd))
@@ -237,7 +253,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   ## Comm=1-16, IBSSa2=17, IBSSa4=18, IBSSa5=19, IBSSa6=20, IBSSa8=21, ISSa1=5, ISSa3=6, ISSa5=7, ISSa7=8
   tmp <- c(tmp, "\n# Index data \n#Number of cpue datasets\n", length(cpuenumbers))
   tmp <- c(tmp, "\n# Type of index (1=weight;2=numbers)\n", paste(tmpUdat$numwei, collapse=" "))
-  tmp <- c(tmp, "\n# Treatment of sigma (unique value represents a unique SS for the series)\n", paste((1:length(cpuenumbers))-1, collapse=" "))  ## Fixsigma
+  tmp <- c(tmp, "\n# Treatment of sigma (unique value represents a unique SS for the series)\n", paste(SigmaTreat, collapse=" "))  ## shared via SigmaGroup
   tmp <- c(tmp, "\n# Fixed sigma by series (0 = estimate)\n", paste(FixedSigmaCpue, collapse=" "))
   tmp <- c(tmp, "\n# Treatment of q (a value represents a unique q for that series)\n", paste(cpuenumbers, collapse=" "))
   tmp <- c(tmp, "\n# Environmental Index (value points to index, 0 = no index)\n", paste(rep(0,100)[1:length(cpuenumbers)], collapse=" "))
@@ -507,10 +523,19 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
 
   nyrs   <- endseason - startseason + 1
   nECpar <- ceiling((nyrs - 1) / effic$temporal.cover[1:nECvec])   # creep applies to transitions, not years
+  ## 'est' may be one value (used for every parameter of that pointer) or a comma-separated list with one
+  ## starting value per parameter (oldest first), e.g. to start from a previous run's estimates.
+  ecest <- lapply(1:nECvec, function(nv) {
+    v <- as.numeric(strsplit(trimws(as.character(effic$est[nv])), "[,; ]+")[[1]])
+    if (length(v) == 1) v <- rep(v, nECpar[nv])
+    if (length(v) != nECpar[nv] || any(is.na(v)))
+      stop("EfficiencyCreep sheet: pointer ", effic$pointer[nv], " 'est' has ", length(v), " value(s); needs 1 or ", nECpar[nv], ".", call. = FALSE)
+    v })
   tmp <- c(tmp, sum(nECpar),"\t# Number of Efficiency parameters \n")
   for(nv in 1:nECvec){
     for(np in 1:nECpar[nv]){
-      tmp <- c(tmp, paste(ecpar1[nv,],collapse="\t"), paste("\t\t\t# Efficiency creep par - Pointer", effic$pointer[nv]," One par every",effic$temporal.cover[nv],"years.\n")   )}}
+      erow <- ecpar1[nv,]; erow$est <- ecest[[nv]][np]
+      tmp <- c(tmp, paste(erow,collapse="\t"), paste("\t\t\t# Efficiency creep par - Pointer", effic$pointer[nv]," One par every",effic$temporal.cover[nv],"years.\n")   )}}
 
   tmp <- c(tmp, "\n# variance specification parameters (1=Egg Production; 2=Egg Production x area;3=Recruitment x area; 4=Legal Biomass x area;5=Harvest Rate;6=Catch rates;7=Fishing efficiency;8=Unspecified;9=Unspecified;10=Unspecified)\n")
   tmp <- c(tmp, "# Number of variance specifications\n",10)
@@ -1161,7 +1186,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   #### Retainment file ####
   print("Building Retain/Discard File")
 
-  hgrad <- readWorkbook(wb,sheet='HighGrading', startRow = 2) %>% group_by(season, fleet, tstep) %>% summarise(prop=mean(prop), .groups = 'drop') %>% mutate(propfl=1-trunc(prop/0.01)*0.01)
+  hgrad <- readWorkbook(wb,sheet='HighGrading', startRow = 2) %>% rename(any_of(c(season = "year"))) %>% group_by(season, fleet, tstep) %>% summarise(prop=mean(prop), .groups = 'drop') %>% mutate(propfl=1-trunc(prop/0.01)*0.01)
   hglist <- sort(unique(c(hgrad$propfl,1)))
   hgrad99 <- hgrad %>% filter(fleet==99)
   NoHGpat <- which(hglist == 1) - 1            # pattern index for retention = 1.0 (no high-grading)
@@ -1273,7 +1298,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     if (pos > r)
       stop("Selectivity row ", r, " (", out_key[r], ") links forward to row ", pos,
            " (", out_key[pos], "); reorder so the parent comes first", call. = FALSE)
-    if (tegappar$link[pos] != 0)
+    if (tegappar$link[pos] > 0)   # parent is a mirror: chained mirrors are worth flagging; a mirror of an offset is fine
       warning("Selectivity row ", r, " (", out_key[r], ") links to row ", pos, " (", out_key[pos],
               ") which is itself linked; point it at the final parent instead", call. = FALSE)
     if (tegappar$link[r] > 0) tegappar$par[r] <- tegappar$par[pos]  # mirror: show parent's value

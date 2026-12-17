@@ -209,6 +209,21 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
   PuerParName <- paste0('Puer_', readWorkbook(wb,sheet='PuerulusPar', startRow = 2)$description)
   MigrateParName <- readWorkbook(wb,sheet='Migrate', startRow = 2)
   MigrateParName <- paste0('Move_', MigrateParName$Source, ' to ', MigrateParName$Dest)
+  # Prefer the comments on MOVESPEC.DAT's parameter rows: they always match the file actually
+  # run, whereas the workbook's Migrate sheet can describe an older movement structure.
+  mvpar <- findNclean(c('#','Movement','parameters'), mov1, 1, 0, char = TRUE)
+  if (is.data.frame(mvpar) && nrow(mvpar) > 0) {
+    mvnm <- sapply(seq_len(nrow(mvpar)), function(i) {
+      r  <- unlist(mvpar[i, ])
+      st <- which(r == '#')[1]
+      if (is.na(st)) return(NA_character_)
+      txt <- r[(st + 1):length(r)]
+      txt <- txt[!is.na(txt) & txt != '']
+      if (length(txt) == 0) return(NA_character_)
+      paste0('Move_', paste(txt, collapse = ' '))
+    })
+    if (!anyNA(mvnm)) MigrateParName <- mvnm
+  }
   SelectParName <- GetSelectParNames(selx)
 
   growth_sheet <- readWorkbook(wb, sheet='Growth', startRow = 2)
@@ -265,7 +280,7 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
   lbinl <- lbin
   lbin <- lbin[1:(length(lbin)-1)]
 
-  suppressWarnings(fleetarea <- fleets %>% mutate(areaname=do.call('rbind',strsplit(description,'_'))[,1],fleettype=group))
+  suppressWarnings(fleetarea <- fleets %>% mutate(areaname=substr(description,1,6),fleettype=group))
 
   ####
   ## Model run statistics
@@ -749,6 +764,8 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
   }
   addplot(filen=filename,rundir=rundir,category="Growth",caption=caption)
   #### Fit to Data ####
+  ### Global Examination ####
+  GlobalDiagnostics(dat, rundir, fleets)
   #### Commercial Catches ####
   print("Making Model fit to Catch")
   catch <- findNclean('#Catches', dat, 0)
@@ -889,7 +906,6 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
   addplot(filen=filename,rundir=rundir,category="Discards",caption=caption)
 
   #### Index data ####
-  #### Index data ####
   print("Making Model fit to Abundance Indices")
   tdat <- findNclean(c('Index','data'), dat, 2)
   cpuesd <- sdr[grepl('PredCpue', sdr$name),]
@@ -926,32 +942,99 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
     mutate(lgrp = interaction(type, Data_set, seg, drop = TRUE))
 
   tdat2$Fleettype <- fleets$group[match(tdat2$Fleet, fleets$fleet)]
-  tdat2$Area <- fleets$newarea[match(tdat2$Fleet, fleets$fleet)]
-  tdat2$Descrip <- fleets$description[match(tdat2$Fleet, fleets$fleet)]
-  tdat2 %<>% mutate(Areaname = unlist(strsplit(Descrip, '_'))[1])
+  tdat2$Area      <- fleets$newarea[match(tdat2$Fleet, fleets$fleet)]
+  tdat2$Descrip   <- fleets$description[match(tdat2$Fleet, fleets$fleet)]
+  tdat2 <- tdat2 %>%
+    mutate(Areaname = sub('_.*', '', Descrip),   # per row (strsplit()[1] gave row 1's name to every row)
+           Area     = ifelse(is.na(Area), Areaname, as.character(Area)),
+           aSex     = case_when(Sex == -1 ~ 'comb', Sex == 0 ~ 'F', Sex == 1 ~ 'M',
+                                TRUE ~ as.character(Sex)),
+           Flab     = paste0('Fleet ', Fleet, ' ', Descrip),
+           TSlab    = paste0('ts ', Time_step))
+  if (n_distinct(tdat2$Sex) == 1) tdat2$aSex <- 'all'   # one-sex model
 
-  unfleet <- sort(unique(tdat2$Fleet))
-  for(uf in unfleet)  {
-    tdat3 <- tdat2 %>% filter(Fleet==uf) %>% mutate(aSex=recode_values(Sex, -1~'comb',0~'F',1~'M'))
-    if(length(unique(tdat3$aSex))==1) tdat3$aSex <- 'M'  # One sex Model
-    filename <- filenametopath(rundir,paste0("Fleet ",uf,".png"))
-    plotprep(width=7,height=7,filename=filename,cex=0.9,verbose=FALSE)
-    parset(plots=c(1,1))
-    p <- ggplot(tdat3, aes(x=Year, y=value, colour=type))+
-      geom_line(aes(group = lgrp))+geom_point()+
-      geom_errorbar(aes(ymin=lwr, ymax=upr), width=.2)+
-      scale_color_manual(values=c("red","black")) +
-      scale_size_manual(values = c(0.5, 0.5)) + expand_limits(y = 0) +
-      theme(panel.background = element_rect(fill = "white",colour = NA),
+  ## ---- Pages: grouped by area, aiming for ~4 panels per page ----
+  ##  >=3 fleets in area : one page per fleet, panels = ts x sex
+  ##   2 fleets          : one page per sex,   panels = ts x fleet
+  ##   1 fleet, >1 sex and >1 ts : one page per sex, panels = ts
+  ##   1 fleet, otherwise : one page, panels = sex (or ts)
+  ## Any page still over max_panels is split by sex, then chunked into groups of 'target'.
+  max_panels <- 8
+  target     <- 4
+
+  assign_pages <- function(d) {
+    nF <- n_distinct(d$Fleet); nS <- n_distinct(d$aSex); nT <- n_distinct(d$Time_step)
+    d$page <- if (nF >= 3) d$Flab else if (nF == 2 || (nS > 1 && nT > 1)) d$aSex else 'all'
+    d$key  <- paste(d$Fleet, d$Sex, d$Time_step)
+    out <- NULL
+    for (pg in unique(d$page)) {
+      x <- d[d$page == pg, ]
+      if (n_distinct(x$key) > max_panels && n_distinct(x$aSex) > 1) x$page <- paste(pg, x$aSex)
+      for (pg2 in unique(x$page)) {
+        y  <- x[x$page == pg2, ]
+        ky <- unique(y$key[order(y$Fleet, y$Sex, y$Time_step)])
+        if (length(ky) > max_panels) {
+          chunk  <- ceiling(seq_along(ky) / target)
+          y$page <- paste(pg2, chunk[match(y$key, ky)])
+        }
+        out <- rbind(out, y)
+      }
+    }
+    out
+  }
+
+  pages <- list()
+  for (ar in sort(unique(tdat2$Area))) {
+    d <- assign_pages(tdat2[tdat2$Area == ar, ])
+    for (pg in unique(d$page)) pages[[length(pages) + 1]] <- d[d$page == pg, ]
+  }
+
+  for (ip in seq_along(pages)) {
+    tdat3 <- pages[[ip]]
+    vF <- n_distinct(tdat3$Fleet) > 1        # what varies within this page
+    vS <- n_distinct(tdat3$aSex) > 1
+    vT <- n_distinct(tdat3$Time_step) > 1
+
+    ## Panel labels show only what varies; the title carries what is constant.
+    ## Ordered ts first so ts runs down the rows and fleet/sex across the columns.
+    tdat3 <- tdat3 %>%
+      arrange(Time_step, Fleet, Sex) %>%
+      mutate(panel = trimws(paste0(if (vF) paste0(Flab, '  ') else '',
+                                   if (vS) paste0(aSex, '  ') else '',
+                                   if (vT || !(vF || vS)) TSlab else '')))
+    tdat3$panel <- factor(tdat3$panel, levels = unique(tdat3$panel))
+    np    <- nlevels(tdat3$panel)
+    ncols <- if (vT && (vF || vS)) n_distinct(paste(tdat3$Fleet, tdat3$Sex)) else min(2, np)
+    nrows <- ceiling(np / ncols)
+
+    title <- paste0(tdat3$Area[1], ': ',
+                    paste(c(if (!vF) tdat3$Flab[1],
+                            if (!vS) tdat3$aSex[1],
+                            if (!vT && (vF || vS)) tdat3$TSlab[1]), collapse = ' | '))
+
+    filename <- filenametopath(rundir, paste0("Index ", sprintf('%02d', ip), " ",
+                                              gsub('[^A-Za-z0-9]+', '_', tdat3$Area[1]), ".png"))
+    plotprep(width = min(3.5 * ncols + 1, 10), height = min(2.6 * nrows + 1.2, 10),
+             filename = filename, cex = 0.9, verbose = FALSE)
+    parset(plots = c(1, 1))
+    p <- ggplot(tdat3, aes(x = Year, y = value, colour = type)) +
+      geom_line(aes(group = lgrp)) + geom_point() +
+      geom_errorbar(aes(ymin = lwr, ymax = upr), width = .2) +
+      scale_color_manual(values = c(est = "red", obs = "black"),
+                         labels = c(est = "Predicted", obs = "Observed"), name = NULL) +
+      expand_limits(y = 0) +
+      facet_wrap(~panel, ncol = ncols, scales = "free_y") +
+      theme(panel.background = element_rect(fill = "white", colour = NA),
             panel.border = element_rect(fill = NA, colour = "grey20"),
-            axis.text.x = element_text(vjust = 0.0, angle = 45),legend.position = 'bottom')+
-      ylab('Catch rate (kg/pot)')
-    if(length(unique(tdat3$aSex))>1) p <- p + facet_grid(Time_step~aSex) else p <- p + facet_wrap(~Time_step)
+            axis.text.x = element_text(vjust = 0.0, angle = 45),
+            strip.text = element_text(size = 8),
+            legend.position = 'bottom') +
+      ggtitle(title) + ylab('Abundance index')
     print(p)
-    caption <- paste(paste(unique(tdat3$aSex), collapse = " & "), unique(tdat3$Descrip),
-                     "Observed (black) and estimated (red 95% CI grey) catch rates for each fleet and or timestep.",
+    caption <- paste(title, "- observed (black) and predicted (red) abundance index with 95% intervals.",
+                     "Y-axes are free between panels (commercial in kg/pot, monitoring/IBSS/ISS in numbers).",
                      "Lines break at missing years and where one index series ends and the next begins.")
-    addplot(filen=filename,rundir=rundir,category="Index",caption=caption)
+    addplot(filen = filename, rundir = rundir, category = "Index", caption = caption)
   }
 
 
@@ -1108,7 +1191,20 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
 
   #### Movement ####
   print("Making Movement")
-  moveP <- Pout[grepl('MovePars', Pout$name),]
+  # Actual movement rates by pattern (after links/offsets and the SoftUnit transform),
+  # taken from Output.RL rather than the raw parameter table, where offset-linked
+  # parameters are increments and can be negative.
+  # WriteOutput writes this block one line per pattern x size bin ("label value"), so collapse
+  # to one rate per pattern (max over sizes: constant = the rate; knife-edge = the rate above
+  # the change point). Also copes with a wide layout (one line per pattern, label + all sizes).
+  # Element k of moverate is MOVESPEC pattern k-1 (pattern 0 = no movement), whatever the labels.
+  mvblk <- as.matrix(findNclean(c('#Movement','patterns'), dat, 2))
+  if (ncol(mvblk) > 2) {
+    moverate <- apply(mvblk[, -1, drop = FALSE], 1, max)
+  } else {
+    mvlab    <- factor(mvblk[, 1], levels = unique(mvblk[, 1]))
+    moverate <- as.numeric(tapply(as.numeric(mvblk[, 2]), mvlab, max))
+  }
   mov2 <- findNclean(c('#','Movement','parameters'), mov1, 1,0, char=T)
   mov3 <- findNclean(c('#','Movement','specifications'), mov1, 1,0, char=T)
   mov4 <- findNclean(c('#','Pattern','Type'), mov1, 1,0, char=F)
@@ -1127,7 +1223,7 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
       TStep <- as.numeric(mtmp[3]) + 1
       vec <- as.numeric(mtmp[4:ncol(mtmp)])
       toArea <- unique(mov4[as.numeric(mov4[,1])%in%vec,3]+1)
-      vec2 <- as.numeric(moveP$value[vec])
+      vec2 <- moverate[vec + 1]          # vec holds 0-based pattern numbers by year
       yrs <- startseason:endseason
       suppressWarnings(plot(yrs, vec2[1:length(yrs)], ylim=c(0,1), type='o', axes=F,pch=16,xlab='Years', ylab='Proportion moving', main=paste(fromArea,'to',toArea)))
       axis(1,cex.axis=1)
@@ -1764,7 +1860,7 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
   ####  Egg Production ####
   egg <- findNclean(c('Egg','Production'), echo, 3)
   egg <- egg[1:(which(is.na(egg[,20]))[1]-1),]
-  names(egg) <- c('age','area','season', paste0('lb',1:(ncol(egg)-3)))
+  names(egg) <- c('age','area','season', paste0('lb',lbin))
 
   # Pivot to long format
   egg <- egg %>% tidyr::pivot_longer(cols = starts_with("lb"), names_to = "lbin", values_to = "value") %>% mutate(lbin = as.numeric(gsub("lb", "", lbin)))
@@ -1821,8 +1917,31 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
           theme(panel.background = element_rect(fill = "white",colour = NA),
                 panel.border = element_rect(fill = NA, colour = "grey20"),
                 axis.text.x = element_text(vjust = 0.5, angle = 45)))
-  caption <- "Estimate Natural mortality by area and year (Density dependent mortality)."
+  caption <- "Estimated natural mortality by area, age and year (base M x TemporalM x density-dependent multiplier)."
   addplot(filen=filename,rundir=rundir,category="Natural_Mortality",caption=caption)
+
+  ## Density-dependent M multiplier (only when DensityM is non-zero)
+  ddm <- tryCatch(findNclean(c('#Density','dependent','M'), dat, 2), error = function(e) NULL)
+  if (is.data.frame(ddm) && nrow(ddm) > 0) {
+    names(ddm) <- c('area','year','mult')
+    ddm %<>% mutate(across(everything(), as.numeric)) %>% filter(year >= startseason)
+    if (any(abs(ddm$mult - 1) > 1e-6, na.rm = TRUE)) {
+      ddm %<>% mutate(Nme = fleetarea$description[match(area, fleetarea$newarea)])
+      filename <- filenametopath(rundir, "M_DensityMult.png")
+      plotprep(width=7,height=7,filename=filename,cex=0.9,verbose=FALSE)
+      parset(plots=c(1,1))
+      print(ggplot(ddm, aes(x=year, y=mult)) +
+              geom_hline(yintercept = 1, colour = 'grey60', linetype = 'dashed') +
+              geom_line() +
+              labs(y = "Density-dependent M multiplier", x = 'Year') +
+              facet_wrap(~Nme) +
+              theme(panel.background = element_rect(fill = "white",colour = NA),
+                    panel.border = element_rect(fill = NA, colour = "grey20"),
+                    axis.text.x = element_text(vjust = 0.5, angle = 45)))
+      caption <- "Density-dependent multiplier on M by area and year: 1 + DensityM x (B/B0)^10 (1 = no effect)."
+      addplot(filen=filename,rundir=rundir,category="Natural_Mortality",caption=caption)
+    }
+  }
 
   ## Estimated parameters ####
   n_est <- suppressWarnings(as.numeric(dat[p2, 4]))   # from "#Total estimated parameters: N"
@@ -1858,18 +1977,44 @@ MakeOutPut <- function(is95=TRUE,folder_name='',openfile=TRUE){
     mutate(Parameter = if (n() > 1) paste0(Parameter, "_", row_number()) else Parameter) %>%
     ungroup()
 
+  # Resolve linked parameters to the values the model actually uses.
+  # Output.RL already reports positive-link (copy) parameters at their resolved value; negative-link
+  # parameters are offsets added to the RESOLVED value of the parameter they point to, so chains of
+  # offsets (e.g. 5-year movement blocks) must be accumulated in order. Movement rates are then
+  # passed through the same SoftUnit() transform as IMuLT.cpp, so they show the rate actually applied.
+  .soft_unit <- function(x, eps = 0.001) {
+    lo <- ifelse(x >= eps, x, eps / (2 - x / eps))
+    y  <- 1 - lo
+    hi <- ifelse(y >= eps, y, eps / (2 - y / eps))
+    1 - hi
+  }
+  .resolve_links <- function(est, idx, link) {
+    ord <- order(idx)
+    val <- setNames(rep(NA_real_, length(est)), idx)
+    res <- rep(NA_real_, length(est))
+    for (r in ord) {
+      lk <- link[r]
+      v <- if (is.na(lk) || lk == 0) est[r]
+           else if (lk > 0) est[r]                                    # already resolved in Output.RL
+           else est[r] + val[as.character(-lk)]                       # offset on resolved target
+      val[as.character(idx[r])] <- v
+      if (!is.na(lk) && lk != 0) res[r] <- v
+    }
+    res
+  }
+
   pars %<>%
-    mutate(Estimate = round(suppressWarnings(as.numeric(Estimate)), 3),
+    mutate(EstRaw   = suppressWarnings(as.numeric(Estimate)),
+           Estimate = round(EstRaw, 3),
            Group    = sub("_[0-9]+$", "", OrigParameter),
            GroupIdx = suppressWarnings(as.numeric(sub(".*_", "", OrigParameter))),
            Link_num = suppressWarnings(as.numeric(Link))) %>%
     group_by(Group) %>%
-    mutate(
-      Resolved = case_when(
-        Link_num > 0 ~ round(Estimate[match(Link_num, GroupIdx)], 3),
-        Link_num < 0 ~ round(Estimate[match(abs(Link_num), GroupIdx)] + Estimate, 3),
-        TRUE ~ NA_real_)) %>%
+    mutate(Resolved = .resolve_links(EstRaw, GroupIdx, Link_num)) %>%
     ungroup() %>%
+    mutate(Resolved = round(ifelse(Group == "MovePars" & !is.na(Resolved),
+                                   .soft_unit(Resolved), Resolved), 3)) %>%
+    select(-EstRaw) %>%
     filter(!is.na(Estpar_cnt) | Link_num != 0) %>%
     group_by(Group) %>%
     mutate(Var = row_number()) %>%

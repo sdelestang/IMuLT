@@ -4,6 +4,7 @@ export(AdjustPhase)
 export(BuildInputFiles)
 export(CopyLFWeights)
 export(FitModel)
+export(GlobalDiagnostics)
 export(JitterFit)
 export(LoadData)
 export(LoadPars)
@@ -26,8 +27,37 @@ export(plotLT)
 export(tk_choice)
 export(toXL)
 import(tcltk)
+importFrom(ggplot2,
+  aes,
+  element_text,
+  facet_grid,
+  geom_point,
+  geom_text,
+  geom_tile,
+  ggplot,
+  labs,
+  scale_colour_manual,
+  scale_fill_manual,
+  theme,
+  theme_bw
+)
+importFrom(stats,
+  aggregate,
+  cor,
+  cov,
+  lm,
+  pnorm,
+  qchisq,
+  quantile,
+  rnbinom,
+  rnorm,
+  rpois,
+  sd,
+  var
+)
 importFrom(svDialogs,
   dlg_input,
   dlg_list,
   dlg_message
 )
+importFrom(utils,tail)

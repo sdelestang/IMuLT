@@ -212,6 +212,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   write(paste("Growth parameters penalty",Report$GrowParPriorPen),OutputFile,append=T)
   write(paste("Movement parameters penalty",Report$MoveParPriorPen),OutputFile,append=T)
   write(paste("Movement bounds penalty", Report$MovePen), OutputFile, append = T)
+  write(paste("TemporalM parameters penalty", Report$TempMParPriorPen), OutputFile, append = T)
 
   write("\n# Likelihood by fleet",OutputFile,append=T)
   write(paste("Cpue likelihood",paste(Report$CpueLikeComps[])),OutputFile,append=T)
@@ -239,6 +240,9 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   write("# Parameter Par_cnt Estpar_cnt Estimate SD Gradient lwrBound uprBound PriorType PriorMean PriorSD Initial Link",OutputFile,append=T)
   ParName <- names(pin)
   Ipnt <- 0; Iqnt <- 0
+  # Unique names for each estimated parameter (same order as SDrep$cov.fixed);
+  # used to label the correlation matrix. Kept separate from Ipnt, which is reused below.
+  est_names <- character(0)
   write("# parameters",ParFileName)
   write("# dummy",ParFileName,append=T)
   write("0",ParFileName,append=T)
@@ -254,6 +258,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
                          "efpars"      = Data$EffparsLink,
                          "MovePars"    = Data$MoveparsLink,
                          "GrowthPars"  = Data$GrowparsLink,
+                         "TemporalMPars" = Data$TempMparsLink,
                          NULL)
       # Prior matrices are indexed over the full parameter vector (fixed and
       # estimated), exactly as the C++ applies them, so row Ipar = parameter Ipar
@@ -264,6 +269,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
                           "efpars"      = Data$EffparsPrior,
                           "MovePars"    = Data$MoveparsPrior,
                           "GrowthPars"  = Data$GrowparsPrior,
+                          "TemporalMPars" = Data$TempMparsPrior,
                           NULL)
       Ipnt_block_start <- Ipnt
       for (Ipar in 1:length(ThePar$Initial))
@@ -284,6 +290,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
         if (ThePar$Phase[Ipar] > 0)
         {
           Ipnt <- Ipnt + 1;
+          est_names[Ipnt] <- paste0(ParName, "_", Ipar)
           xx <- paste(ParName,"_",Ipar," ",Iqnt," ",Ipnt," ",
                       stdrep[Ipnt,1]," ",stdrep[Ipnt,2]," ",as.vector(grad)[Ipnt]," ",
                       ThePar$Bnd[Ipar,1]," ",ThePar$Bnd[Ipar,2]," ",
@@ -494,9 +501,32 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
       Years <- (GeneralSpecs$Year1-max(GeneralSpecs$BurnIn)):(GeneralSpecs$Year2+GeneralSpecs$MaxProjYr)
       ## BurnIn+Nyear+MaxProjYr+1
       Ncol <- 4
-      LBOut <- cbind(rep(Iarea,length(Years)),rep(Iage,length(Years)),Years,rep(Report$M[Iarea,Iage], length(Years)))
+      # Temporal M multiplier, as MyrMult() in IMuLT.cpp: burn-in years use the first model year's
+      # multiplier, projection years carry the last model year forward
+      Mmult <- rep(1, length(Years))
+      if (!is.null(Report$MmultYr)) {
+        Jyr <- pmin(pmax(Years - GeneralSpecs$Year1 + 1, 1), dim(Report$MmultYr)[3])
+        Mmult <- Report$MmultYr[Iarea, Iage, Jyr]
+      }
+      # Density-dependent M multiplier (DDMult: rows = burn-in + model + projection years, cols = areas)
+      DDm <- rep(1, length(Years))
+      if (!is.null(Report$DDMult)) {
+        Irow <- Years - Years[1] + 1
+        ok   <- Irow <= nrow(Report$DDMult)
+        DDm[ok] <- Report$DDMult[Irow[ok], Iarea]
+      }
+      LBOut <- cbind(rep(Iarea,length(Years)),rep(Iage,length(Years)),Years,Report$M[Iarea,Iage]*Mmult*DDm)
       write(t(LBOut),ncol=Ncol,OutputFile,append=T)
     } }
+
+  write("\n#Density dependent M multiplier by Area and Year",OutputFile,append=T)
+  write("#Area Year DDMult",OutputFile,append=T)
+  if (!is.null(Report$DDMult)) {
+    Years <- (GeneralSpecs$Year1-max(GeneralSpecs$BurnIn)):(GeneralSpecs$Year2+GeneralSpecs$MaxProjYr)
+    nr <- min(length(Years), nrow(Report$DDMult))
+    for (Iarea in 1:GeneralSpecs$Narea)
+      write(t(cbind(Iarea, Years[1:nr], round(Report$DDMult[1:nr, Iarea], 5))), ncol=3, OutputFile, append=T)
+  }
 
   write("\n#Virgin Biomass by area",OutputFile,append=T)
   write(Report$VirginBio,ncol=1,OutputFile,append=T)
@@ -665,7 +695,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
               {
                 VAL1<- TagSpecs$RecapObs[Isex,Igrp,Iarea,IrepSplit,Iyear,Istep]*TagSpecs$NrelTotal[Isex,Igrp]
                 VAL2 <- Report$RecapNum[Isex,Igrp,Iarea,IrepSplit,Iyear,Istep]*TagSpecs$NrelTotal[Isex,Igrp]
-                Summ <- paste(Isex,Igrp,Iarea,Iyear+TagSpecs$Year1Tag[1]-1,Istep,IrepSplit,VAL1,VAL2)
+                Summ <- paste(Isex,Igrp,Iarea,Iyear+TagSpecs$TagYr1-1,Istep,IrepSplit,VAL1,VAL2)
                 write(Summ,OutputFile,append=T)
               }
 
@@ -842,7 +872,7 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   write("#Pattern, size",OutputFile,append=T)
   NmovePatterns <- length(Report$ActMove[,1])
   for (Ipattern in 1:NmovePatterns)
-    write(paste(Ipattern,Report$ActMove[Ipattern,]),OutputFile,append=T)
+    write(paste(Ipattern-1,Report$ActMove[Ipattern,]),OutputFile,append=T)   # label = MOVESPEC pattern number (0-based)
 
   #### =====================================================================================
   write("\n#Initial N-matrix\n#Area\tSex\tAge",OutputFile,append=T)
@@ -918,8 +948,10 @@ WriteOutput <- function(Report,SDrep,fullrep,pin,pout,GeneralSpecs,ControlSpecs,
   if (!is.null(SDrep$cov.fixed)) {
     cormat <- tryCatch(cov2cor(SDrep$cov.fixed), error = function(e) NULL)
     if (!is.null(cormat) && !any(is.na(cormat)) && dim(cormat)[1]>1) {
-      par_names <- names(best)
-      if (is.null(par_names)) par_names <- paste0("Par_", 1:ncol(cormat))
+      # Label with the same names as the parameter table (e.g. RecDevs_12). Don't rely on
+      # names(best): TMB repeats block names for vector parameters, giving duplicate
+      # row names that read.csv(row.names = 1) rejects in MakeOutPut.
+      par_names <- if (length(est_names) == ncol(cormat)) est_names else paste0("Par_", 1:ncol(cormat))
       rownames(cormat) <- colnames(cormat) <- par_names
       # Write high correlations to Output.RL
       write("\n# Parameter correlations (|r| > 0.85)", OutputFile, append = T)

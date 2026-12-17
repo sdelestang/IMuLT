@@ -172,6 +172,7 @@ ProjectModel <- function(bigsave_file = "Output/BigSave.lda", up = 3L,
 
   cat("Making projection model object (DoProject = 1, Nproj =",
       Data$Nproj, ", ProjType =", Data$ProjType, ")\n")
+  if (is.null(Data$LarProcSD)) Data$LarProcSD <- rep(0, Data$Narea)   # fits saved before LarProcSD existed
   model <- MakeADFun(Data, parameters, map = map, DLL = "IMuLT", silent = TRUE)
 
   model$par <- bestvals

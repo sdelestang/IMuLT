@@ -347,16 +347,18 @@ UpdatePars <- function(todo = "Yes", source = ".", skip = NULL)
 
   locs <- data.frame(
     par  = c("MainPars", "RecruitPars", "PuerPowPars", "RecDevs", "Qpars",
-             "efpars", "RecSpatDevs", "MovePars", "SelPars", "GrowthPars"),
+             "efpars", "RecSpatDevs", "MovePars", "SelPars", "GrowthPars",
+             "TemporalMPars"),
     file = c("CONTROL.DAT", "RECRUITSPEC.DAT", "RECRUITSPEC.DAT", "CONTROL.DAT",
              "CONTROL.DAT", "CONTROL.DAT", "CONTROL.DAT", "MOVESPEC.DAT",
-             "SELEXSPEC.DAT", "GROWTHSPEC.DAT"),
+             "SELEXSPEC.DAT", "GROWTHSPEC.DAT", "CONTROL.DAT"),
     id   = c("Basic parameters", "Recuitment1 parameters", "Puerulus Power for",
              "Prespecify_rec_devs", "Q parameters", "Efficiency parameters",
              "Prespecify_spatial_rec_devs", "Movement parameters",
-             "Selectivity Parameters", "Growth parameters"),
-    off  = c(1, 2, 3, 2, 1, 2, 2, 2, 2, 2),
-    col  = c(3, 3, 3, 1, 3, 3, 1, 3, 3, 3),
+             "Selectivity Parameters", "Growth parameters",
+             "TemporalM"),
+    off  = c(1, 2, 3, 2, 1, 2, 2, 2, 2, 2, 1),
+    col  = c(3, 3, 3, 1, 3, 3, 1, 3, 3, 3, 7),
     stringsAsFactors = FALSE)
 
   if (!is.null(skip)) {
@@ -373,6 +375,15 @@ UpdatePars <- function(todo = "Yes", source = ".", skip = NULL)
     roff <- locs$off[i]
     coff <- locs$col[i]
     pos  <- find(c(unlist(strsplit(locs$id[i], " "))), DataFile, roff)
+    if (locs$par[i] == "TemporalMPars") {
+      # Optional section: header, row count, comment line(s), then the rows
+      if (length(pos) != 1) next
+      nTM <- suppressWarnings(as.numeric(DataFile[pos, 1]))
+      if (is.na(nTM) || nTM == 0) next
+      pos <- pos + 1
+      while (pos <= nrow(DataFile) && startsWith(as.character(DataFile[pos, 1]), "#")) pos <- pos + 1
+      ptmp <- ptmp[seq_len(min(nTM, length(ptmp)))]
+    }
     if (length(ptmp) > 0) {
       DataFile[pos:(pos + length(ptmp) - 1), coff] <- ptmp
       write.table(DataFile, locs$file[i], na = " ", sep = " ",
@@ -486,7 +497,8 @@ LoadPars <- function(aask=''){
     RecDevs     = InitialVars$RecDevs,
     efpars      = InitialVars$efpars,
     MovePars    = InitialVars$MovePars,
-    GrowthPars  = InitialVars$GrowthPars
+    GrowthPars  = InitialVars$GrowthPars,
+    TemporalMPars = InitialVars$TemporalMPars
   )
 
   bnd_issues <- do.call(rbind, lapply(names(bnd_groups), function(grp) {
@@ -528,7 +540,8 @@ LoadPars <- function(aask=''){
     EffPars     = list(phase = InitialVars$efpars$Phase,        link = Data$EffparsLink),
     RecSpatDevs = list(phase = InitialVars$RecSpatDevs$Phase,   link = NULL),
     MovePars    = list(phase = InitialVars$MovePars$Phase,      link = Data$MoveparsLink),
-    GrowthPars  = list(phase = InitialVars$GrowthPars$Phase,    link = Data$GrowparsLink)
+    GrowthPars  = list(phase = InitialVars$GrowthPars$Phase,    link = Data$GrowparsLink),
+    TemporalMPars = list(phase = InitialVars$TemporalMPars$Phase, link = Data$TempMparsLink)
   )
   par_summary <- do.call(rbind, lapply(names(par_info), function(grp) {
     ph <- par_info[[grp]]$phase
@@ -560,7 +573,7 @@ LoadPars <- function(aask=''){
     }
   }
   cat("------------------------\n\n")
-  parameters <- list(MainPars=NULL,RecruitPars=NULL,PuerPowPars=NULL,SelPars=NULL,RetPars=NULL,RecDevs=NULL,Qpars=NULL,efpars=NULL,InitPars=NULL,RecSpatDevs=NULL,MovePars=NULL,GrowthPars=NULL,dummy=0)
+  parameters <- list(MainPars=NULL,RecruitPars=NULL,PuerPowPars=NULL,SelPars=NULL,RetPars=NULL,RecDevs=NULL,Qpars=NULL,efpars=NULL,InitPars=NULL,RecSpatDevs=NULL,MovePars=NULL,GrowthPars=NULL,TemporalMPars=NULL,dummy=0)
   (MaxPhase <<- getPhase(InitialVars));ParOld <<- NULL;CurrPhase <<- 1
 }
 
@@ -685,7 +698,8 @@ AdjustPhase <- function(dum = ' ') {
 
   MaxPhase <- 0
   Innames  <- c("MainPars", "RecruitPars", "PuerPowPars", "SelPars",
-                "RecDevs", "RecSpatDevs", "efpars", "MovePars", "GrowthPars")
+                "RecDevs", "RecSpatDevs", "efpars", "MovePars", "GrowthPars",
+                "TemporalMPars")
 
   for (i in seq_along(Innames)) {
 
@@ -903,29 +917,31 @@ tk_choice <- function(choices, title = "Select") {
 #' \code{\link{choose_model}} for selecting a model run directory
 #'
 #' @export
-UpdateLFWeights <- function(todo = "No", rl_file = "Output/Output.RL",
-                            ctl_file = "CONTROL.DAT", lo = 0.2, hi = 2,
-                            hold_fleets = NULL, backup = FALSE) {
-  if (todo != "Yes") return(invisible(NULL))
-
+UpdateLFWeights <- function(todo = "No", rl_file = "Output/Output.RL", ctl_file = "CONTROL.DAT",
+                            lo = 0.001, hi = 1, hold_fleets = NULL, backup = FALSE) {
+  # The Francis multiplier IMuLT writes to Output.RL is computed from the INPUT sample sizes
+  # (Nsamp), not from Nsamp x current weight. It is therefore already the absolute TA1.8
+  # weight, and must REPLACE the old weight rather than multiply it. Multiplying compounded
+  # the weights on every call (x2 per run when the cap was hit), so they never converged.
+  # lo/hi are now bounds on the weight itself; hi = 1 never weights a fleet above its input N.
+  if (todo != "Yes")
+    return(invisible(NULL))
   if (!file.exists(rl_file)) {
     message("Output.RL not found. Run FitModel with report = TRUE first, e.g.:\n",
-            "  FitModel(1000, 2000, report = TRUE)\n",
-            "Skipping length-frequency weight update.")
+            "  FitModel(1000, 2000, report = TRUE)\n", "Skipping length-frequency weight update.")
     return(invisible(NULL))
   }
-
-  ## ---- Francis multipliers from Output.RL ---------------------------------------
   rl <- readLines(rl_file, warn = FALSE)
-  s  <- grep("^#Length data tuning", rl)[1]
+  s <- grep("^#Length data tuning", rl)[1]
   if (is.na(s)) {
     message("No '#Length data tuning' table in ", rl_file, ". Skipping weight update.")
     return(invisible(NULL))
   }
-  i <- s + 2                                   # skip the column-header line
+  i <- s + 2
   rows <- character(0)
   while (i <= length(rl) && nzchar(trimws(rl[i])) && !startsWith(rl[i], "#")) {
-    rows <- c(rows, rl[i]); i <- i + 1
+    rows <- c(rows, rl[i])
+    i <- i + 1
   }
   fm <- read.table(text = rows, col.names = c("Fleet", "Sex", "Npnts", "Mult"))
   if (any(!is.finite(fm$Mult)))
@@ -933,27 +949,24 @@ UpdateLFWeights <- function(todo = "No", rl_file = "Output/Output.RL",
          paste(fm$Fleet[!is.finite(fm$Mult)], fm$Sex[!is.finite(fm$Mult)], collapse = ", "),
          call. = FALSE)
 
-  ## ---- Type-3 weight lines in CONTROL.DAT --------------------------------------
   raw <- readBin(ctl_file, "raw", file.info(ctl_file)$size)
   txt <- rawToChar(raw)
   eol <- if (grepl("\r\n", txt, fixed = TRUE)) "\r\n" else "\n"
   ctl <- strsplit(txt, eol, fixed = TRUE)[[1]]
-
   p1 <- grep("^#\\s*Weights by fleet", ctl)[1]
   p2 <- grep("^#\\s*Basic parameters", ctl)[1]
   if (is.na(p1) || is.na(p2) || p2 <= p1)
     stop("Could not find the 'Weights by fleet' block in ", ctl_file, call. = FALSE)
-
   idx <- (p1 + 1):(p2 - 1)
   tok <- strsplit(trimws(ctl[idx]), "\\s+")
   is3 <- vapply(tok, function(t) length(t) >= 5 && t[1] == "3", logical(1))
-  idx <- idx[is3]; tok <- tok[is3]
-  if (!length(idx)) stop("No type-3 (length) weight rows found.", call. = FALSE)
-
-  fleet <- as.integer(vapply(tok, `[`, "", 2)) + 1    # to 1-based, as in Output.RL
-  sex   <- as.integer(vapply(tok, `[`, "", 4)) + 1
-  old   <- as.numeric(vapply(tok, `[`, "", 5))
-
+  idx <- idx[is3]
+  tok <- tok[is3]
+  if (!length(idx))
+    stop("No type-3 (length) weight rows found.", call. = FALSE)
+  fleet <- as.integer(vapply(tok, `[`, "", 2)) + 1
+  sex <- as.integer(vapply(tok, `[`, "", 4)) + 1
+  old <- as.numeric(vapply(tok, `[`, "", 5))
   m <- fm$Mult[match(paste(fleet, sex), paste(fm$Fleet, fm$Sex))]
   if (anyNA(m))
     stop("No Francis multiplier for fleet/sex: ",
@@ -963,24 +976,23 @@ UpdateLFWeights <- function(todo = "No", rl_file = "Output/Output.RL",
     warning(nrow(fm), " multipliers in Output.RL but ", length(idx),
             " type-3 rows in CONTROL.DAT.", call. = FALSE)
 
-  applied <- ifelse(fleet %in% hold_fleets, 1, pmin(hi, pmax(lo, m)))
-  new     <- old * applied
+  # Absolute replacement (held fleets keep their current weight)
+  new <- ifelse(fleet %in% hold_fleets, old, pmin(hi, pmax(lo, m)))
 
-  ## ---- Replace only the value field, keep the rest of each line ----------------
   for (k in seq_along(idx)) {
-    ln  <- ctl[idx[k]]
+    ln <- ctl[idx[k]]
     pat <- "^(\\s*\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+)(\\S+)(.*)$"
-    ctl[idx[k]] <- sub(pat, paste0("\\1", format(signif(new[k], 8), scientific = FALSE),
-                                   "\\3"), ln, perl = TRUE)
+    ctl[idx[k]] <- sub(pat, paste0("\\1", format(signif(new[k], 8), scientific = FALSE), "\\3"),
+                       ln, perl = TRUE)
   }
-
-  if (backup) file.copy(ctl_file, paste0(ctl_file, ".bak_", format(Sys.time(), "%Y%m%d_%H%M%S")))
+  if (backup)
+    file.copy(ctl_file, paste0(ctl_file, ".bak_", format(Sys.time(), "%Y%m%d_%H%M%S")))
   out <- paste(ctl, collapse = eol)
-  if (endsWith(txt, eol)) out <- paste0(out, eol)
+  if (endsWith(txt, eol))
+    out <- paste0(out, eol)
   writeBin(charToRaw(out), ctl_file)
-
   res <- data.frame(Fleet = fleet, Sex = sex, Multiplier = round(m, 3),
-                    Applied = round(applied, 3), Old = round(old, 3), New = round(new, 3))
+                    Old = signif(old, 3), New = signif(new, 3))
   print(res, row.names = FALSE)
   invisible(res)
 }
@@ -1166,6 +1178,7 @@ UpdateLFWeights <- function(todo = "No", rl_file = "Output/Output.RL",
 #' @export
 FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
                      PrintLag = 50, report = FALSE,
+                     sdrep = TRUE,
                      nRestarts = TRUE, newtonSteps = 5,
                      newton_grad_thresh = 20,
                      sandwich_entry_grad = 10, max_pre_nlminb = 5,
@@ -1207,7 +1220,8 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
                    RecruitPars = Data$RecparsLink,
                    SelPars     = Data$SelparsLink,
                    efpars      = Data$EffparsLink,
-                   GrowthPars  = Data$GrowparsLink)
+                   GrowthPars  = Data$GrowparsLink,
+                   TemporalMPars = Data$TempMparsLink)
   for (pname in names(link_map)) {
     lv <- link_map[[pname]]
     if (!is.null(lv)) {
@@ -1312,6 +1326,7 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
       RecSpatDevs = InitialVars$RecSpatDevs$Initial,
       MovePars    = InitialVars$MovePars$Initial,
       GrowthPars  = InitialVars$GrowthPars$Initial,
+      TemporalMPars = InitialVars$TemporalMPars$Initial,
       dummy       = 0
     )
 
@@ -1332,6 +1347,7 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
       print(paste(unnam[iii], length(num[nam == unnam[iii]]), "parameters"))
 
     ## Build AD model
+    if (is.null(Data$LarProcSD)) Data$LarProcSD <- rep(0, Data$Narea)   # older Data objects: no process error
     model <- MakeADFun(Data, parameters, map = RunSpecs$map,
                        DLL = "IMuLT", silent = TRUE)
 
@@ -1429,6 +1445,26 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
       g <- tryCatch(model$gr_Orig(x), error = function(e) NA_real_)
       if (length(g) == 0 || any(!is.finite(g))) return(Inf)
       max(abs(g))
+    }
+
+    # List the parameters with the largest |gradient| at x, flagging those on or near a
+    # bound (within 1% of the bound range). Printed when BFGS is kept with a larger gradient.
+    .report_big_grads <- function(x, n = 5) {
+      g <- tryCatch(as.vector(model$gr_Orig(x)), error = function(e) NULL)
+      if (is.null(g) || !any(is.finite(g))) return(invisible(NULL))
+      top <- order(abs(g), decreasing = TRUE)[seq_len(min(n, length(g)))]
+      for (i in top) {
+        nb <- ""
+        if (has_bounds) {
+          r <- RunSpecs$uppBnd[i] - RunSpecs$lowBnd[i]
+          if (is.finite(r) && r > 0) {
+            if (x[i] - RunSpecs$lowBnd[i] < 0.01 * r) nb <- "  (at/near LOWER bound)"
+            if (RunSpecs$uppBnd[i] - x[i] < 0.01 * r) nb <- "  (at/near UPPER bound)"
+          }
+        }
+        cat(sprintf("    %-18s value %-12.5g grad %-12.4g%s\n", pnames[i], x[i], g[i], nb))
+      }
+      invisible(NULL)
     }
 
     # Diagonal of the Hessian by forward-differencing the AD gradient
@@ -1710,8 +1746,11 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
           fit_bfgs$value <- fn_check
           bfgs_grad      <- pre_bfgs_grad
 
-        } else if (bfgs_grad > 5 * pre_bfgs_grad && bfgs_grad > sandwich_entry_grad) {
-          # Gradient badly inflated - typically parameters pushed onto bounds in logit space
+        } else if (bfgs_grad > 5 * pre_bfgs_grad && bfgs_grad > sandwich_entry_grad &&
+                   !(fit_bfgs$value < fn_check - 0.01)) {
+          # Gradient badly inflated AND no real NLL gain - typically parameters pushed onto
+          # bounds in logit space. A lower NLL is always kept (next branch): a large gradient
+          # on a bound-active parameter is not a failure, and nlminb polishes from there.
           cat("  BFGS inflated max|grad| (", round(pre_bfgs_grad, 3), "->", round(bfgs_grad, 3),
               ") — rejecting and keeping pre-BFGS parameters\n", sep = "")
           fit_bfgs$par   <- bfgs_start
@@ -1736,6 +1775,7 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
                   round(fit_bfgs$value, 4), ") but degraded gradient (",
                   round(pre_bfgs_grad, 4), "->", round(bfgs_grad, 4),
                   ") — keeping, nlminb will polish\n", sep = "")
+              .report_big_grads(fit_bfgs$par)
             } else if (!bfgs_nll_improved && bfgs_grad_improved) {
               cat("  BFGS improved gradient (", round(pre_bfgs_grad, 4), "->",
                   round(bfgs_grad, 4), ") but degraded NLL (",
@@ -1964,8 +2004,26 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
       Report <- model$report()
       best   <- mout$par
 
-      print("Loading SD report (can take quite a long time)")
-      SDrep   <- sdreport(model)
+      if (isTRUE(sdrep)) {
+        print("Loading SD report (can take quite a long time)")
+        SDrep <- sdreport(model)
+      } else {
+        # Diagnostic report: ADREPORT values are evaluated at the solution, but the Hessian
+        # and delta method are skipped, so every standard error is 0 or NA. Same object
+        # class as a full sdreport, so BigSave and WriteOutput work unchanged.
+        print("Fast SD report: estimates only, NO standard errors (sdrep = FALSE)")
+        SDrep <- tryCatch(
+          sdreport(model, par.fixed = best,
+                   ignore.parm.uncertainty = TRUE,
+                   getReportCovariance = FALSE,
+                   skip.delta.method = TRUE),
+          error = function(e) {
+            # older TMB without skip.delta.method: still skips the Hessian
+            sdreport(model, par.fixed = best,
+                     ignore.parm.uncertainty = TRUE,
+                     getReportCovariance = FALSE)
+          })
+      }
       fullrep <- summary(SDrep)
 
       BigSave <- list(
@@ -1977,6 +2035,7 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
         parameters = parameters,
         pin        = pout,
         best       = best,
+        HasSE      = isTRUE(sdrep),          # FALSE = diagnostic run, SEs not computed
         Gradient   = abs(model$gr_Orig(best))
       )
       save(BigSave, file = "Output/BigSave.lda")
@@ -1989,7 +2048,6 @@ FitModel <- function(phit = 500, lphit = 1000, mxph = MaxPhase,
     }
   }
 }
-
 #' Report Optimiser Result
 #'
 #' Prints a summary line for an optimiser run including starting and ending

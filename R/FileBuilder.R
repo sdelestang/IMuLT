@@ -119,14 +119,14 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   times <- readWorkbook(wb,sheet='Times', startRow = 2)
   fleets <- readWorkbook(wb,sheet='Fleetcode', startRow = 2)
   effic <- readWorkbook(wb,sheet='EfficiencyCreep', startRow = 2)
-  migrate <- readWorkbook(wb,sheet='Migrate', startRow = 2)
+  migrate <- readWorkbook(wb,sheet='Migrate', startRow = 2) %>% filter(!is.na(Season), !is.na(Age))   # ignore stray notes below the table
   zones <- length(unique(areas$ManageZone))
   area <- areas %>% group_by(ManageZone) %>% reframe(newarea=unique(AreaCode))
   (zoneareas <- split(area$newarea, area$ManageZone))
   lens <- seq(dynamics$value[dynamics$object=='lblwr'],dynamics$value[dynamics$object=='lbupr'],dynamics$value[dynamics$object=='lbgap'])+1
 
   ## Create a new folder for the model if one does not exist
-  (files <- list.files(pattern = 'AgeRun'))
+  files <- list.files(pattern = 'AgeRun')
   if(Suffix!='') Suffix <- paste0("_",Suffix)
   (nfile <- paste(length(unique(area$newarea)),'Area',ages,'AgeRun',substr(startseason,3,4),"_",substr(endseason,3,4),Suffix,sep=''))
   if(!(nfile%in%files)) {
@@ -228,7 +228,23 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     FixedSigmaCpue <- rep(0, length(unique(Udat$CpueInd)))
   }
 
-  Udat %<>% mutate(Sex=adjsex(Sex,nsex,section='CPUE')) %>% dplyr::select(-Metric, -any_of("Fixsigma"))
+  ## Shared sigma by index (optional 'SigmaGroup' column; indices with the same non-blank SigmaGroup share one sigma,
+  ## e.g. the female and male series of a survey. Blank/NA/missing = the index has its own sigma.)
+  if ("SigmaGroup" %in% names(Udat)) {
+    sgrp <- Udat %>% mutate(SigmaGroup = trimws(as.character(SigmaGroup)), SigmaGroup = ifelse(is.na(SigmaGroup) | SigmaGroup %in% c("", "NA"), NA, SigmaGroup)) %>%
+      group_by(CpueInd) %>% summarise(nval = n_distinct(SigmaGroup), SigmaGroup = first(SigmaGroup), .groups = "drop") %>% arrange(CpueInd)
+    if (any(sgrp$nval > 1)) stop("CPUE sheet: 'SigmaGroup' must be a single value per index; indices with multiple values: ",
+                                 paste(sgrp$CpueInd[sgrp$nval > 1], collapse = ", "), call. = FALSE)
+    skey <- ifelse(is.na(sgrp$SigmaGroup), paste0("own_", sgrp$CpueInd), paste0("grp_", sgrp$SigmaGroup))
+    SigmaTreat <- match(skey, unique(skey)) - 1
+    ## Shared-sigma indices must agree on Fixsigma
+    badfix <- tapply(FixedSigmaCpue, SigmaTreat, function(v) length(unique(v)) > 1)
+    if (any(badfix)) stop("CPUE sheet: indices sharing a 'SigmaGroup' must have the same 'Fixsigma'.", call. = FALSE)
+  } else {
+    SigmaTreat <- seq_along(unique(Udat$CpueInd)) - 1
+  }
+
+  Udat %<>% mutate(Sex=adjsex(Sex,nsex,section='CPUE')) %>% dplyr::select(-Metric, -any_of(c("Fixsigma", "SigmaGroup")))
   SigmaCpueCeiling <- EstimateCpueSigmaCeiling(Udat)
   ## Make cpuenumbers unique for every sex, fleet, unique index
   Udat %<>% mutate(CpueInd=CpueInd-min(CpueInd))
@@ -237,7 +253,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   ## Comm=1-16, IBSSa2=17, IBSSa4=18, IBSSa5=19, IBSSa6=20, IBSSa8=21, ISSa1=5, ISSa3=6, ISSa5=7, ISSa7=8
   tmp <- c(tmp, "\n# Index data \n#Number of cpue datasets\n", length(cpuenumbers))
   tmp <- c(tmp, "\n# Type of index (1=weight;2=numbers)\n", paste(tmpUdat$numwei, collapse=" "))
-  tmp <- c(tmp, "\n# Treatment of sigma (unique value represents a unique SS for the series)\n", paste((1:length(cpuenumbers))-1, collapse=" "))  ## Fixsigma
+  tmp <- c(tmp, "\n# Treatment of sigma (unique value represents a unique SS for the series)\n", paste(SigmaTreat, collapse=" "))  ## shared via SigmaGroup
   tmp <- c(tmp, "\n# Fixed sigma by series (0 = estimate)\n", paste(FixedSigmaCpue, collapse=" "))
   tmp <- c(tmp, "\n# Treatment of q (a value represents a unique q for that series)\n", paste(cpuenumbers, collapse=" "))
   tmp <- c(tmp, "\n# Environmental Index (value points to index, 0 = no index)\n", paste(rep(0,100)[1:length(cpuenumbers)], collapse=" "))
@@ -298,9 +314,13 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   if(length(female.wat)==0 & length(male.wat)>0){ tmp <- c(tmp, paste(male.wat,collapse = "\t"),"\n") }
   if(length(female.wat)>0 & length(male.wat)==0){ tmp <- c(tmp, paste(female.wat,collapse = "\t"),"\n") }
 
-  tmp <- c(tmp, "\n# Egg time step (This is when to determine egg production)\n",reftimestep[2]-1,'\n')
-
-  tmp <- c(tmp, "\n# Biomass time step (This is when to determine Biomass)\n",reftimestep[1]-1,'\n')
+  if(max(times$tstep)==1){
+    tmp <- c(tmp, "\n# Egg time step (This is when to determine egg production)\n",0,'\n')
+    tmp <- c(tmp, "\n# Biomass time step (This is when to determine Biomass)\n",0,'\n')
+    } else {
+    tmp <- c(tmp, "\n# Egg time step (This is when to determine egg production)\n",reftimestep[2]-1,'\n')
+    tmp <- c(tmp, "\n# Biomass time step (This is when to determine Biomass)\n",reftimestep[1]-1,'\n')
+    }
 
   tmp <- c(tmp, "\n# Biomass target, threshold, limit (one per area)\n")
 
@@ -372,19 +392,51 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   tmp <- c(tmp, wei$value[wei$form=='global' & wei$type%in%c('tag2','tag_move')], "\t\t# Weight on Tag data for movement\n")
 
   wei %<>% filter(form=='individual')  ## These are pre specified in the doc.  also need to get printout if this exists
-  wei %<>% mutate(type2=case_when(type=='cpue'~1,type=='numbers'~2,type=='length'~3,type=='larvae'~4), codeout = '#', id2 = paste(id,type)) %>% dplyr::select(type2, fleet, tstep, sex, value, codeout, id2) %>% mutate(fleet=fleet-1)
-  ## Add a line for every LF by sex and fleet for francis weightings later
+  ## Sex column: F = female, M = male, C / blank / -1 = both (all written 0-based / -1 as the model expects).
+  ## Numeric 0/1 are passed through unchanged (0-based) as before.
+  wsex <- function(x) {
+    x <- trimws(toupper(as.character(x)))
+    out <- suppressWarnings(as.numeric(x))
+    out[x %in% c("F", "FEMALE")] <- 0
+    out[x %in% c("M", "MALE")]   <- 1
+    out[x %in% c("C", "B", "BOTH", "") | is.na(x)] <- -1
+    if (any(is.na(out))) stop("Weights sheet: unrecognised sex value(s): ",
+                              paste(unique(x[is.na(out)]), collapse = ", "))
+    out
+  }
+  wei %<>% mutate(type2=case_when(type=='cpue'~1,type=='numbers'~2,type=='length'~3,type=='larvae'~4), codeout = '#', id2 = paste(id,type),
+                  tstep = ifelse(is.na(suppressWarnings(as.numeric(tstep))), -1, as.numeric(tstep)),
+                  sex = wsex(sex)) %>%
+    dplyr::select(type2, fleet, tstep, sex, value, codeout, id2) %>% mutate(fleet=fleet-1)
+  ## Add a line for every LF by sex and fleet for francis weightings later (default 1)
   lenw <- len %>% group_by(Fleet,Sex) %>% summarise(num=sum(Samp),.groups = "drop_last") %>% mutate(type2=3, fleet=Fleet-1, tstep=-1, sex=Sex-1, value=1, codeout='#')
   lenw$fleettype <- fleets$group[match(lenw$Fleet, fleets$fleet)]
   lenw %<>% mutate(id2=paste(fleettype , Fleet, 'ifreq')) %>% ungroup() %>% dplyr::select(type2,fleet,tstep,sex,value,codeout,id2)
-  ## Look for Length tuning file
+  ## Look for Length tuning file (overrides the default 1s)
   if(max("Length_freq_tunings.csv" %in%list.files(path = paste0(floc,'/Output')))==1){
-    lenw <- read.csv(paste0(floc,'/Output/Length_freq_tunings.csv')) %>% mutate(type2=3,tstep= -1,codeout='#',id2='Length-Freq from tuning file',value=scale, fleet=fleet-1,sex=sex-1) %>% dplyr::select(type2,fleet,tstep,sex, value,codeout,id2)
+    tun <- read.csv(paste0(floc,'/Output/Length_freq_tunings.csv'))
+    k <- match(paste(lenw$fleet, lenw$sex), paste(tun$fleet-1, tun$sex-1))
+    lenw$value[!is.na(k)] <- tun$scale[k[!is.na(k)]]
+    lenw$id2[!is.na(k)]   <- paste(lenw$id2[!is.na(k)], '(tuning file)')
   }
-  if(exists('lenw')) {
-    wei %<>% filter(type2!=3)
-    wei <- rbind(wei,lenw)
+  ## Individual length rows in the Weights sheet override both (sex C/-1 = both sexes of that fleet)
+  wlen <- wei %>% filter(type2==3)
+  if (nrow(wlen) > 0) {
+    used <- rep(FALSE, nrow(wlen))
+    for (i in seq_len(nrow(wlen))) {
+      hit <- lenw$fleet == wlen$fleet[i] & (wlen$sex[i] == -1 | lenw$sex == wlen$sex[i])
+      if (any(hit)) {
+        lenw$value[hit] <- wlen$value[i]
+        lenw$id2[hit]   <- paste(lenw$id2[hit], '(Weights sheet)')
+        used[i] <- TRUE
+      }
+    }
+    if (any(!used))
+      warning("Weights sheet: length weight(s) for fleet/sex with no length data ignored: ",
+              paste0("fleet ", wlen$fleet[!used]+1, " sex ", wlen$sex[!used], collapse = "; "))
   }
+  wei %<>% filter(type2!=3)
+  wei <- rbind(wei,lenw)
 
   tmp <- c(tmp, "\n# Weights by fleet (Type: 1=cpue,2=numbers,3=length;4=larvae;) - Can tweak by Fleet and index.  See values to -1 for them to encompass all options.  e.g. time-step set to -1 covers all timesteps. our fleets\n# Type\tFleet\tTime-step\tsex\n")
   tmp <- c(tmp, nrow(wei), "\t# set to number of individual weights defined below - 0 would define no individual weights\n")
@@ -392,8 +444,10 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
 
   tmp <- c(tmp, "\n# Basic parameters (lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd) - (link will use same par for multiple areas)\n")
 
-  mainpar <- readWorkbook(wb,sheet='MainParameters', startRow = 2)
-  NumMPars <- 2+nrow(areas)+ages+3
+  mainpar <- readWorkbook(wb, sheet = 'MainParameters', startRow = 2)
+  nareas  <- length(unique(area$newarea))
+  hasDD   <- any(grepl("Density", mainpar$name, ignore.case = TRUE))
+  NumMPars <- 5 + nareas + ages + hasDD
 
   n_need <- NumMPars
   vals   <- nrow(mainpar)
@@ -406,6 +460,13 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   off <- 2+length(unique(area$newarea))
   Mpar3 <- mainpar[off:(off+ages-1),] %>% dplyr::select(-name)
   for(i in 1:nrow(Mpar3)){ tmp <- c(tmp, paste(Mpar3[i,],collapse="\t"),"\n") }
+  ## If an old version and density dependent M does not exist add it.
+  if (hasDD) {
+    Mpar3a <- mainpar %>% filter(grepl('Density', name, ignore.case = TRUE)) %>% dplyr::select(-name)
+    if (nrow(Mpar3a) > 1) stop("More than one Density row in MainParameters.", call. = FALSE)
+    if (as.numeric(Mpar3a$estimate) != 0 && as.numeric(Mpar3a$phase) < 0)
+      message("Note: DensityM fixed at ", Mpar3a$estimate, " - density-dependent M is ON (0 = off).") } else { Mpar3a <- "-1\t3\t0\t-1\t0\t0\t0\t0.5\t#\tPower for Density Dependent M (0 = off)"  }
+  tmp <- c(tmp, paste(Mpar3a, collapse = "\t"), "\n")
   Mpar4 <- mainpar %>% filter(grepl('Morph1M', name, ignore.case=T)) %>% dplyr::select(-name)
   tmp <- c(tmp, paste(Mpar4,collapse="\t"), "\n")
   Mpar5 <- mainpar %>% filter(grepl('Morph0Q', name, ignore.case=T)) %>% dplyr::select(-name)
@@ -414,6 +475,37 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   tmp <- c(tmp, paste(Mpar6,collapse="\t"), "\n")
   Mpar7 <- mainpar %>% filter(name == 'SigmaSpat') %>% dplyr::select(-name)
   tmp <- c(tmp, paste(Mpar7,collapse="\t"), "\n")
+
+  ## Check to see is TemporalM exists
+  TempM <-mainpar[mainpar$name=="TemporalM",]
+  if(nrow(TempM)>0){
+    tmp <- c(tmp, "\n# TemporalM\n")
+    for(i in 1:nrow(TempM)){
+      dum <- TempM[i,]
+      dumage <- expand_string_vector(strsplit(dum$comment, ' ')[[1]][1])
+      dumarea <- expand_string_vector(strsplit(dum$comment, ' ')[[1]][2])
+      dumyear <- expand_string_vector(strsplit(dum$comment, ' ')[[1]][3])
+      dumyeardf <- collapse_sequences(dumyear)
+      g <- expand.grid(yr = seq_len(nrow(dumyeardf)), age = dumage, area = dumarea)
+      dumdat <- data.frame(StartSeason = dumyeardf$start[g$yr], EndSeason = dumyeardf$end[g$yr],
+                           age = g$age, area = g$area)
+      dumdat2 <- matrix(TempM[i,2:ncol(TempM)], nrow=nrow(dumdat), ncol=10, byrow = T)
+      if(i==1) POSIT <- 1
+      if(i>1)  POSIT <- nrow(dumdatout)+1
+      if (nrow(dumdat2) > 1) {
+        dumdat2[2:nrow(dumdat2),4] <- abs(as.numeric(dumdat2[2:nrow(dumdat2),4]))*-1
+        dumdat2[2:nrow(dumdat2),5] <- POSIT
+        dumdat2[2:nrow(dumdat2),6] <- 0
+      }
+      dumdat <- cbind(dumdat,dumdat2)
+      if(i==1) { dumdatout <- dumdat } else { dumdatout <- rbind(dumdatout,dumdat) }
+    }
+    #Reduce into
+    tmp <- c(tmp, nrow(dumdatout), "\n# StartSeason, EndSeason, Age, Area, lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd) - (link will use same par for multiple areas)\n")
+
+    for(j in 1:nrow(dumdatout)){
+      tmp <- c(tmp,paste(paste(unlist(dumdatout[j,]),collapse = " ")),"\n")
+      }}
 
   tmp <- c(tmp, "\n# Q parameters\n")
   Qpar1 <- 1
@@ -431,10 +523,19 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
 
   nyrs   <- endseason - startseason + 1
   nECpar <- ceiling((nyrs - 1) / effic$temporal.cover[1:nECvec])   # creep applies to transitions, not years
+  ## 'est' may be one value (used for every parameter of that pointer) or a comma-separated list with one
+  ## starting value per parameter (oldest first), e.g. to start from a previous run's estimates.
+  ecest <- lapply(1:nECvec, function(nv) {
+    v <- as.numeric(strsplit(trimws(as.character(effic$est[nv])), "[,; ]+")[[1]])
+    if (length(v) == 1) v <- rep(v, nECpar[nv])
+    if (length(v) != nECpar[nv] || any(is.na(v)))
+      stop("EfficiencyCreep sheet: pointer ", effic$pointer[nv], " 'est' has ", length(v), " value(s); needs 1 or ", nECpar[nv], ".", call. = FALSE)
+    v })
   tmp <- c(tmp, sum(nECpar),"\t# Number of Efficiency parameters \n")
   for(nv in 1:nECvec){
     for(np in 1:nECpar[nv]){
-      tmp <- c(tmp, paste(ecpar1[nv,],collapse="\t"), paste("\t\t\t# Efficiency creep par - Pointer", effic$pointer[nv]," One par every",effic$temporal.cover[nv],"years.\n")   )}}
+      erow <- ecpar1[nv,]; erow$est <- ecest[[nv]][np]
+      tmp <- c(tmp, paste(erow,collapse="\t"), paste("\t\t\t# Efficiency creep par - Pointer", effic$pointer[nv]," One par every",effic$temporal.cover[nv],"years.\n")   )}}
 
   tmp <- c(tmp, "\n# variance specification parameters (1=Egg Production; 2=Egg Production x area;3=Recruitment x area; 4=Legal Biomass x area;5=Harvest Rate;6=Catch rates;7=Fishing efficiency;8=Unspecified;9=Unspecified;10=Unspecified)\n")
   tmp <- c(tmp, "# Number of variance specifications\n",10)
@@ -889,6 +990,17 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   if(LoadTdata==1){
     print("Building Tag Recapture File")
 
+    ## Release groups = model areas, always. A group is the release area (no separate group
+    ## column), so the file must have one group per model area even where nothing was released.
+    ## nArea: number of model areas. Point this at the variable this script already uses for
+    ## the area count (e.g. from the Fleet/Area sheet); the workbook's 'Num release areas' is
+    ## now only checked, not used.
+    nArea <- length(unique(areas$AreaCode))
+    nRelSheet <- as.numeric(tag[tag[,1]=='Num release areas',2])
+    #if (!is.na(nRelSheet) && nRelSheet != nArea)
+    #  warning("TagRecapture: 'Num release areas' = ", nRelSheet, " but the model has ", nArea,
+    #          " areas. Writing ", nArea, " release groups (one per model area).", call. = FALSE)
+
     tmp <- list()
     tmp <- c(tmp, "# IsTagData\n",tag[tag[,1]=='Load tag data',2],"\n")
     tmp <- c(tmp, "# Initial tagloss\n",tag[tag[,1]=='Initial tag loss',2],"\n")
@@ -898,26 +1010,51 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     tmp <- c(tmp, "# Reporting rates of recapture types\n",paste(tag[tag[,1]=='Reporting rates (x type)',2:(Nreptype+1)], collapse=" "),"\n")
     tmp <- c(tmp, "# Use size (0=N, 1=Y)\n",paste(tag[tag[,1]=='Use recapture size (x type)',2:(Nreptype+1)],collapse=" "),"\n")
     tmp <- c(tmp, "# Number of tsteps to ignore\n",tag[tag[,1]=='Timesteps to ignore',2],"\n")
-    tmp <- c(tmp, "# Release areas\n",tag[tag[,1]=='Num release areas',2],"\n")
+    tmp <- c(tmp, "# Release areas\n",nArea,"\n")
 
     pos1 <- which(tag[,1]=='Release by lbin')+1; pos2 <- which(tag[,1]=='Recaptures by lbin')
     release <- data.frame(tag[(pos1+1):(pos2-1),])
     colnames(release) <- tag[pos1,]
     release <- release[,!is.na(release[1,])] %>% filter(!is.na(Total))
     release %<>% mutate(Sex=adjsex(Sex, nsex,section='Tag_release'))
-    relyr <- release %>% group_by(RelArea) %>% summarise(Min=min(Year))
-    tmp <- c(tmp, "# First release year\n",paste(relyr$Min, collapse=' '),"\n")
+
+    ## First release year for EVERY model area (numeric sort, so area 10 follows 9).
+    ## Areas with no releases get a placeholder: the last release year in the data. The
+    ## model then starts that group's loop late (cheap) and it carries no releases.
+    relyr <- release %>%
+      mutate(RelArea = as.numeric(as.character(RelArea)),
+             Year    = as.numeric(as.character(Year)),
+             Total   = as.numeric(as.character(Total))) %>%
+      filter(Total > 0) %>%
+      group_by(RelArea) %>% summarise(Min = min(Year), .groups = "drop")
+    if (any(!relyr$RelArea %in% seq_len(nArea)))
+      stop("TagRecapture: release area(s) ", paste(setdiff(relyr$RelArea, seq_len(nArea)), collapse=", "),
+          " outside 1..", nArea, call. = FALSE)
+    placeholder <- max(as.numeric(as.character(release$Year)))
+    firstyr <- rep(placeholder, nArea)
+    firstyr[relyr$RelArea] <- relyr$Min
+    noRel <- setdiff(seq_len(nArea), relyr$RelArea)
+    #if (length(noRel))
+    #  message("TagRecapture: no releases in area(s) ", paste(noRel, collapse=", "),
+    #          " - first release year set to ", placeholder, " (placeholder)")
+    tmp <- c(tmp, "# First release year\n",paste(firstyr, collapse=' '),"\n")
 
     tmp <- c(tmp, "# Release by lbin\n",nrow(release),"\t# number release observations\n")
-    tmp <- c(tmp, "# Sex	Group	Area	Year	Tstep	Total ", paste0("lbin",lens, collapse=' '),"\n")
+    tmp <- c(tmp, "# Sex\tRelArea\tYear\tTstep\tTotal ", paste0("lbin",lens, collapse=' '),"\n")
     for(i in 1:nrow(release)){ tmp <- c(tmp,paste(release[i,],collapse = " "),"\n")}
 
     pos1 <- which(tag[,1]=="Recaptures by lbin")+1; pos2 <- which(tag[,1]=="Proportions of effort between types")
     recap <- data.frame(tag[(pos1+1):(pos2-1),])
-    #tail(recap)
     colnames(recap) <- tag[pos1,]
     recap <- recap[,!is.na(recap[1,])]
     recap %<>% mutate(Sex=adjsex(Sex, nsex,section='Tag_recapture'))
+
+    ## Recaptures must come from an area with releases
+    badRel <- setdiff(unique(as.numeric(as.character(recap$RelArea))), relyr$RelArea)
+    if (length(badRel))
+      stop("TagRecapture: recaptures from release area(s) ", paste(badRel, collapse=", "),
+           " that have no releases", call. = FALSE)
+
     tmp <- c(tmp, "# Recaptures by lbin\n",nrow(recap),"\t# Number recapture observations\n")
     tmp <- c(tmp, "# Sex RelArea RecArea Type Year Tstep Total ", paste0("lbin",lens, collapse=' '),"\n")
     for(i in 1:nrow(recap)){ tmp <- c(tmp,paste(recap[i,],collapse = " "),"\n")}
@@ -943,6 +1080,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     tmp <- c(tmp, "\n# Final check\n123456")
     write.table(tmp, paste(floc,'/TAGPROP.DAT',sep=''), sep="", row.names = F, col.names = F, quote=F)
   }
+
   #### Recruitment file ####
   print("Building Recruitment File")
 
@@ -976,15 +1114,26 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   tmp <- c(tmp, "\n# Recruitment fractions use prespecified (0) or calculate from parameters (1). If pre-specified need to code out parameters #\n")
   tmp <- c(tmp, paste(usepar, "\t# Use parameters 0 = No, 1 = Yes.\n"))
 
-  tmp <- c(tmp, "\n# Number of pre-specified recruitment functions\n",max(areas$recruitarea)*length(sexs),"\n")
+  tmp <- c(tmp, "\n# Number of pre-specified recruitment functions\n",nsizecomp,"\n")
   tmp <- c(tmp, "# Prespecified recruitment fractions (based on mean CL + SD of lobster at the start of the year age 3)\n")
 
-  recdist <- rec %>% dplyr::select(starts_with('Prespecified'))
-  recdist <- recdist[!is.na(recdist[,1]),]
-  ## Trim in case more info has been added but we want only have minimal size dist for recruitment, i.e. same size comp for all areas
-  if(nrow(recdist)!=nsizecomp) warning("Number of predetermined size at recruitment does not match recruitment areas defined in Area tab. \nThey have been truncated.")
-  recdist <- recdist[1:nsizecomp,]
-  for(i in 1:nrow(recdist)){ tmp <- c(tmp,paste(recdist[i,],collapse = "\t"),"\n")  }
+  ## Pre-specified size-at-recruitment rows are only read when Use Parameters = 0. With Use Parameters = 1 the
+  ## model calculates the fractions from the size-at-recruitment parameters below (ReadMaterial skips these rows),
+  ## so nothing is needed in the workbook and none are written.
+  if (as.numeric(usepar) == 0) {
+    recdist <- rec %>% dplyr::select(starts_with('Prespecified'))
+    if (ncol(recdist) == 0) stop("Recruitment sheet: 'Use Parameters' = 0 but there are no 'Prespecified' columns.", call. = FALSE)
+    recdist <- recdist[!is.na(recdist[,1]), , drop = FALSE]
+    if (nrow(recdist) < nsizecomp)
+      stop("Recruitment sheet: 'Use Parameters' = 0 needs ", nsizecomp, " 'Prespecified' rows (",
+           nsizecomp/length(sexs), " recruit areas x ", length(sexs), " sexes); ", nrow(recdist), " supplied.", call. = FALSE)
+    ## Trim in case more info has been added but we want only have minimal size dist for recruitment, i.e. same size comp for all areas
+    if (nrow(recdist) > nsizecomp) warning("More 'Prespecified' rows than recruit areas x sexes in the Area tab; extra rows dropped.")
+    recdist <- recdist[1:nsizecomp, , drop = FALSE]
+    for(i in 1:nrow(recdist)){ tmp <- c(tmp,paste(recdist[i,],collapse = "\t"),"\n")  }
+  } else {
+    tmp <- c(tmp, "# (not used: fractions calculated from the size-at-recruitment parameters)\n")
+  }
 
   tmp <- c(tmp, "\n#  Recuitment1 parameters\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd::\t Number of recruitment size parameter pairs (mean+sd) must match Number of pre-specified recruitment functions above.\n")
 
@@ -1013,10 +1162,20 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
            "\t#ramp_start\tfull_start\tfull_end\tramp_end\n")
 
   if(suppressWarnings(!is.null(readWorkbook(wb,sheet='PuerulusPar', startRow = 3)))){
-    puerpar <- readWorkbook(wb,sheet='PuerulusPar', startRow = 2) %>% mutate(description=paste('#', description))
-    tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",nrow(puerpar),"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd\n")
+    puerpar <- readWorkbook(wb,sheet='PuerulusPar', startRow = 2)
+    # Optional ProcSD column (post-settlement process SD, log-recruitment scale). Found by name so it can sit
+    # anywhere in the sheet; missing column or blank cells -> 0 (no process error, old behaviour).
+    # Written as column 9, before the '#' description, which is where ReadRecruitFile() looks for it.
+    pcol <- grep("^procsd$|^proc_sd$|^processsd$", tolower(gsub("[ .]", "", names(puerpar))))
+    ProcSD <- if (length(pcol)) suppressWarnings(as.numeric(puerpar[[pcol[1]]])) else rep(0, nrow(puerpar))
+    ProcSD[is.na(ProcSD)] <- 0
+    dcol <- grep("^description$", tolower(names(puerpar)))
+    desc <- if (length(dcol)) puerpar[[dcol[1]]] else rep("", nrow(puerpar))
+    base <- puerpar[, setdiff(seq_along(puerpar), c(pcol, dcol))[1:8], drop = FALSE]   # lower..Priorsd
+    puerpar <- data.frame(base, ProcSD = ProcSD, description = paste('#', desc))
+    tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",nrow(puerpar),"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd, process SD (log-recruitment scale; 0 = none)\n")
     for(a in 1:nrow(puerpar)){ tmp <- c(tmp, paste(puerpar[a,],collapse = "\t"), "\n") }} else {
-      tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",0,"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd\n")
+      tmp <- c(tmp, "\n# Puerulus Power for puerulus to recruit relationship\n",0,"\n# lower, upper, estimate, phase, link, prior(0=no, 1=normal, 2=gamma, 3=lognormal), prior.mean, prior.sd, process SD (log-recruitment scale; 0 = none)\n")
     }
 
   tmp <- c(tmp, "\n# Final check\n123456")
@@ -1027,7 +1186,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   #### Retainment file ####
   print("Building Retain/Discard File")
 
-  hgrad <- readWorkbook(wb,sheet='HighGrading', startRow = 2) %>% group_by(season, fleet, tstep) %>% summarise(prop=mean(prop), .groups = 'drop') %>% mutate(propfl=1-trunc(prop/0.01)*0.01)
+  hgrad <- readWorkbook(wb,sheet='HighGrading', startRow = 2) %>% rename(any_of(c(season = "year"))) %>% group_by(season, fleet, tstep) %>% summarise(prop=mean(prop), .groups = 'drop') %>% mutate(propfl=1-trunc(prop/0.01)*0.01)
   hglist <- sort(unique(c(hgrad$propfl,1)))
   hgrad99 <- hgrad %>% filter(fleet==99)
   NoHGpat <- which(hglist == 1) - 1            # pattern index for retention = 1.0 (no high-grading)
@@ -1043,10 +1202,10 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
   dat2[dat2 == -1] <- NoHGpat
 
   ## Report where high-grading IS applied, as a check on the HighGrading tab
-  hg_on <- hgrad %>% filter(propfl < 1) %>%
-    mutate(desc = ifelse(fleet == 99, "all fleets", fleets$description[match(fleet, fleets$fleet)])) %>%
-    group_by(fleet, desc) %>%
-    summarise(years = paste(range(season), collapse = "-"), mean_retained = round(mean(propfl), 2), .groups = "drop")
+  # hg_on <- hgrad %>% filter(propfl < 1) %>%
+  #   mutate(desc = ifelse(fleet == 99, "all fleets", fleets$description[match(fleet, fleets$fleet)])) %>%
+  #   group_by(fleet, desc) %>%
+  #   summarise(years = paste(range(season), collapse = "-"), mean_retained = round(mean(propfl), 2), .groups = "drop")
   #if (nrow(hg_on)) message("High-grading applied:\n",
   #                         paste0("  Fleet ", hg_on$fleet, " (", hg_on$desc, "): ", hg_on$years,
   #                                ", mean retention ", hg_on$mean_retained, collapse = "\n"))
@@ -1139,7 +1298,7 @@ BuildInputFiles <- function(Suffix='',end_override = NULL){
     if (pos > r)
       stop("Selectivity row ", r, " (", out_key[r], ") links forward to row ", pos,
            " (", out_key[pos], "); reorder so the parent comes first", call. = FALSE)
-    if (tegappar$link[pos] != 0)
+    if (tegappar$link[pos] > 0)   # parent is a mirror: chained mirrors are worth flagging; a mirror of an offset is fine
       warning("Selectivity row ", r, " (", out_key[r], ") links to row ", pos, " (", out_key[pos],
               ") which is itself linked; point it at the final parent instead", call. = FALSE)
     if (tegappar$link[r] > 0) tegappar$par[r] <- tegappar$par[pos]  # mirror: show parent's value

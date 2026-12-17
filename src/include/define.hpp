@@ -38,12 +38,15 @@ struct dataSet{
   int Nproj;
   int DoProject;
   int ProjType;                  // 1 = catch-based projection, 2 = harvest-rate/effort-based
+  int NTempM;                    // Number of TemporalM rows (0 = none)
+  array<Type> MmultYr;           // M multiplier by area, age and model year (built from TemporalMPars)
   array<Type> ProjHarvestRate;   // Imposed harvest rate by (proj_year, step, fleet) when ProjType==2
   vector<int> Nlen;
   matrix <int> SelSpec;
   matrix <int> RetSpec;
   matrix <int> LegalSpec;
   vector <int> Fleet_area;
+  vector<int> MorphQFleet;
   vector <int> Narea_fleet;
   matrix <int> Area_fleet;
   array <int> SelPnt;
@@ -148,6 +151,7 @@ struct TheData{
   int NLarvalData;
   matrix<int> Lar_dataI;
   matrix<Type> Lar_dataR;
+  vector<Type> LarProcSD;      // post-settlement process SD by area (log-recruitment scale); 0 = off
   array<Type> EnvData;
   int IsTagData;
   Type InitialLoss;

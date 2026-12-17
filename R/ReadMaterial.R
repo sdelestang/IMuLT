@@ -281,7 +281,7 @@ ReadTagFile <- function(TagFile,PropFFile,GeneralSpecs,DataFile)
       Iyear <- as.numeric(TagFile[Index+2+i,3])-TagYr1+1
       Istep <- as.numeric(TagFile[Index+2+i,4])
       TagRel[Isex,Igrp,Iarea,Iyear,Istep,] <- as.numeric(TagFile[Index+2+i,5:(5+GeneralSpecs$MaxLen)]);
-  }
+    }
 
     Index <- MatchTable(TagFile,Char1="#",Char2="Recaptures",Char4="lbin");
     TagRec <- array(0,dim=c(GeneralSpecs$Nsex,NtagGroups,GeneralSpecs$Narea,NrepSplit,NyearTags,GeneralSpecs$Nstep,GeneralSpecs$MaxLen+1))
@@ -308,66 +308,75 @@ ReadTagFile <- function(TagFile,PropFFile,GeneralSpecs,DataFile)
       RecapObs[Isex,Igrp,Iarea,Itype,Iyear,] <- as.numeric(TagFile[Index+2+i,6:(5+GeneralSpecs$Nstep)]);
     }
 
-  # Totals
-  NrelTotal <- matrix(0,nrow=GeneralSpecs$Nsex,ncol=NtagGroups)
-  NotReportedObs <- matrix(0,nrow=GeneralSpecs$Nsex,ncol=NtagGroups)
-  for (Isex in 1:GeneralSpecs$Nsex)
-    for (Igrp in 1:NtagGroups)
-      for (Iarea in 1:GeneralSpecs$Narea)
-        for (Iyear in 1:NyearTags)
-          for (Istep in 1:GeneralSpecs$Nstep)
-          {
-            NrelTotal[Isex,Igrp] <- NrelTotal[Isex,Igrp] + TagRel[Isex,Igrp,Iarea,Iyear,Istep,1]
-            for (Irep in 1:NrepSplit)
-              NotReportedObs[Isex,Igrp] <- NotReportedObs[Isex,Igrp] + TagRec[Isex,Igrp,Iarea,Irep,Iyear,Istep,1]
-          }
+    # Totals
+    NrelTotal <- matrix(0,nrow=GeneralSpecs$Nsex,ncol=NtagGroups)
+    NotReportedObs <- matrix(0,nrow=GeneralSpecs$Nsex,ncol=NtagGroups)
+    for (Isex in 1:GeneralSpecs$Nsex)
+      for (Igrp in 1:NtagGroups)
+        for (Iarea in 1:GeneralSpecs$Narea)
+          for (Iyear in 1:NyearTags)
+            for (Istep in 1:GeneralSpecs$Nstep)
+            {
+              NrelTotal[Isex,Igrp] <- NrelTotal[Isex,Igrp] + TagRel[Isex,Igrp,Iarea,Iyear,Istep,1]
+              for (Irep in 1:NrepSplit)
+                if (RepRate[Irep] > 0)   # only reported types belong to the fate multinomial
+                  NotReportedObs[Isex,Igrp] <- NotReportedObs[Isex,Igrp] + TagRec[Isex,Igrp,Iarea,Irep,Iyear,Istep,1]
+            }
 
-  for (Isex in 1:GeneralSpecs$Nsex){
-    for (Igrp in 1:NtagGroups){
-      NotReportedObs[Isex,Igrp] <- (NrelTotal[Isex,Igrp]-NotReportedObs[Isex,Igrp])/NrelTotal[Isex,Igrp]}}
+    # A sex x group with no releases (an area with no tagging) keeps 0 everywhere instead of 0/0
+    for (Isex in 1:GeneralSpecs$Nsex){
+      for (Igrp in 1:NtagGroups){
+        if (NrelTotal[Isex,Igrp] > 0) {
+          NotReportedObs[Isex,Igrp] <- (NrelTotal[Isex,Igrp]-NotReportedObs[Isex,Igrp])/NrelTotal[Isex,Igrp]
+        } else {
+          NotReportedObs[Isex,Igrp] <- 0
+        }}}
 
-  for (Isex in 1:GeneralSpecs$Nsex){
-    for (Igrp in 1:NtagGroups){
-      for (Iarea in 1:GeneralSpecs$Narea){
-        for (Iyear in 1:NyearTags){
-          for (Istep in 1:GeneralSpecs$Nstep){
-            for (Irep in 1:NrepSplit){
-              RecapObs[Isex,Igrp,Iarea,Irep,Iyear,Istep] = TagRec[Isex,Igrp,Iarea,Irep,Iyear,Istep,1]/NrelTotal[Isex,Igrp]
-              }}}}}}
+    for (Isex in 1:GeneralSpecs$Nsex){
+      for (Igrp in 1:NtagGroups){
+        if (NrelTotal[Isex,Igrp] > 0) {
+          for (Iarea in 1:GeneralSpecs$Narea){
+            for (Iyear in 1:NyearTags){
+              for (Istep in 1:GeneralSpecs$Nstep){
+                for (Irep in 1:NrepSplit){
+                  RecapObs[Isex,Igrp,Iarea,Irep,Iyear,Istep] = TagRec[Isex,Igrp,Iarea,Irep,Iyear,Istep,1]/NrelTotal[Isex,Igrp]
+                }}}}} else {
+                  RecapObs[Isex,Igrp,,,,] <- 0
+                }}}
 
-  PropRepSplit<-array(0,dim=c(NyearTags,GeneralSpecs$Nstep,GeneralSpecs$Narea,NrepSplit));
-  Nobs <-  as.numeric(PropnFile[1,1])
-  for (i in 1:Nobs) {
-    Iyear <- as.numeric(PropnFile[i+2,1])-TagYr1+1
-    Istep <- as.numeric(PropnFile[i+2,2])
-    Iarea <- as.numeric(PropnFile[i+2,3])
-    PropRepSplit[Iyear,Istep,Iarea,]  <- as.numeric(PropnFile[i+2,4:(3+NrepSplit)]);
-      }
+    PropRepSplit<-array(0,dim=c(NyearTags,GeneralSpecs$Nstep,GeneralSpecs$Narea,NrepSplit));
+    Nobs <-  as.numeric(PropnFile[1,1])
+    for (i in 1:Nobs) {
+      Iyear <- as.numeric(PropnFile[i+2,1])-TagYr1+1
+      Istep <- as.numeric(PropnFile[i+2,2])
+      Iarea <- as.numeric(PropnFile[i+2,3])
+      PropRepSplit[Iyear,Istep,Iarea,]  <- as.numeric(PropnFile[i+2,4:(3+NrepSplit)]);
+    }
 
-  write("READ IN THE TAG FILE\n\n",EchoFile,append=T)
+    write("READ IN THE TAG FILE\n\n",EchoFile,append=T)
   }
-ReturnObj <- NULL
-ReturnObj$IsTagData <- IsTagData
-ReturnObj$InitialLoss <- InitialLoss
-ReturnObj$TagLossRate <- TagLossRate
-ReturnObj$NrepSplit <- NrepSplit
-ReturnObj$RepRate <- RepRate
-ReturnObj$FitTagSizes <- FitTagSizes
-ReturnObj$NtagLag <- NtagLag
-ReturnObj$NtagGroups <- NtagGroups
-ReturnObj$Year1Tag <- Year1Tag
-ReturnObj$Year2Tag <- GeneralSpecs$Year2
-ReturnObj$TagYr1 <- TagYr1
-ReturnObj$TagYr2 <- TagYr2
-ReturnObj$NyearTags <- NyearTags
-ReturnObj$TagRel <- TagRel
-ReturnObj$TagRec <- TagRec
-ReturnObj$RecapObs <- RecapObs
-ReturnObj$NrelTotal <-  NrelTotal
-ReturnObj$NotReportedObs <- NotReportedObs
-ReturnObj$PropRepSplit <- PropRepSplit
-#  print(str(ReturnObj))
-return(ReturnObj)
+  ReturnObj <- NULL
+  ReturnObj$IsTagData <- IsTagData
+  ReturnObj$InitialLoss <- InitialLoss
+  ReturnObj$TagLossRate <- TagLossRate
+  ReturnObj$NrepSplit <- NrepSplit
+  ReturnObj$RepRate <- RepRate
+  ReturnObj$FitTagSizes <- FitTagSizes
+  ReturnObj$NtagLag <- NtagLag
+  ReturnObj$NtagGroups <- NtagGroups
+  ReturnObj$Year1Tag <- Year1Tag
+  ReturnObj$Year2Tag <- GeneralSpecs$Year2
+  ReturnObj$TagYr1 <- TagYr1
+  ReturnObj$TagYr2 <- TagYr2
+  ReturnObj$NyearTags <- NyearTags
+  ReturnObj$TagRel <- TagRel
+  ReturnObj$TagRec <- TagRec
+  ReturnObj$RecapObs <- RecapObs
+  ReturnObj$NrelTotal <-  NrelTotal
+  ReturnObj$NotReportedObs <- NotReportedObs
+  ReturnObj$PropRepSplit <- PropRepSplit
+  #  print(str(ReturnObj))
+  return(ReturnObj)
 
 }
 
@@ -668,6 +677,20 @@ ReadDataFile <- function(DataFile,GeneralSpecs)
 #' specifications are written to Echo.out for verification.
 #'
 #' @keywords internal
+# Row numbers of the TemporalM parameter rows in CONTROL.DAT. The section is
+#   # TemporalM / <number of rows> / # column-header comment / <rows>
+# integer(0) if there is no such section or it has 0 rows.
+TemporalMRows <- function(ControlFile)
+{
+  Index <- MatchTable(ControlFile,Char1="#",Char2="TemporalM")
+  if (length(Index) == 0) return(integer(0))
+  NTempM <- as.numeric(ControlFile[Index[1]+1,1])
+  if (is.na(NTempM) || NTempM <= 0) return(integer(0))
+  i <- Index[1] + 2
+  while (i <= nrow(ControlFile) && startsWith(as.character(ControlFile[i,1]), "#")) i <- i + 1
+  i:(i+NTempM-1)
+}
+
 ReadControlFile <- function(ControlFile,GeneralSpecs,DataSpecs)
 {
   print("READ IN THE CONTROL FILE")
@@ -795,7 +818,7 @@ ReadControlFile <- function(ControlFile,GeneralSpecs,DataSpecs)
 
   # Main parameters linking conditions
   Index <- MatchTable(ControlFile,Char1="#",Char2="Basic");
-  npars <- 1*GeneralSpecs$Narea+GeneralSpecs$Nage+4
+  npars <- 1*GeneralSpecs$Narea+GeneralSpecs$Nage+6
   MparsLink <- as.numeric(ControlFile[(Index+1):(Index+npars),5])
   MparsPrior <- apply(as.matrix(ControlFile[(Index+1):(Index+npars),6:8]),2,as.numeric)
 
@@ -805,6 +828,36 @@ ReadControlFile <- function(ControlFile,GeneralSpecs,DataSpecs)
   EffparsLink <- as.numeric(ControlFile[(Index+2):(Index+npars+1),5])
   EffparsPrior <- apply(as.matrix(ControlFile[(Index+2):(Index+npars+1),6:8]),2,as.numeric)
 
+  # Temporal M multipliers (optional "# TemporalM" section; none if absent)
+  # Row: startyear endyear age area lower upper estimate phase link prior prior.mean prior.sd
+  # Ages and areas are 1-based in the file; converted here to 0-based, years to 0-based model-year indices
+  TMrows <- TemporalMRows(ControlFile)
+  NTempM <- length(TMrows)
+  TempMSpec <- matrix(0,nrow=1,ncol=4)
+  TempMparsLink <- 0
+  TempMparsPrior <- matrix(0,nrow=1,ncol=3)
+  if (NTempM > 0) {
+    TM <- matrix(apply(as.matrix(ControlFile[TMrows,1:12]),2,as.numeric),nrow=NTempM)
+    TMy1 <- pmax(TM[,1],GeneralSpecs$Year1) - GeneralSpecs$Year1
+    TMy2 <- pmin(TM[,2],GeneralSpecs$Year2) - GeneralSpecs$Year1
+    TempMSpec <- cbind(TMy1,TMy2,TM[,3]-1,TM[,4]-1)
+    TempMparsLink <- TM[,9]
+    TempMparsPrior <- matrix(TM[,10:12],nrow=NTempM)
+
+    # Cells (area, age, year) covered by more than one TemporalM row
+    cells <- do.call(rbind, lapply(1:NTempM, function(r) {
+      if (TMy1[r] > TMy2[r]) return(NULL)
+      data.frame(row=r, key=paste(TM[r,4],TM[r,3],TMy1[r]:TMy2[r]))
+    }))
+    if (!is.null(cells)) {
+      dup <- unique(cells$key[duplicated(cells$key)])
+      if (length(dup) > 0) {
+        rows <- sort(unique(cells$row[cells$key %in% dup]))
+        warning("TemporalM rows ", paste(rows, collapse=", "),
+                " cover the same area/age/year; their multipliers are multiplied together.", call. = FALSE)
+      }
+    }
+  }
 
   # read the data weights
   Index <- MatchTable(ControlFile,Char1="#",Char2="Weights",Char3="on");
@@ -902,6 +955,10 @@ ReadControlFile <- function(ControlFile,GeneralSpecs,DataSpecs)
   ReturnObj$MparsPrior <- MparsPrior
   ReturnObj$EffparsLink <- EffparsLink
   ReturnObj$EffparsPrior <- EffparsPrior
+  ReturnObj$NTempM <- NTempM
+  ReturnObj$TempMSpec <- TempMSpec
+  ReturnObj$TempMparsLink <- TempMparsLink
+  ReturnObj$TempMparsPrior <- TempMparsPrior
   #ReturnObj$InitOpt <- InitOpt
   #ReturnObj$InitParSpec <- InitParSpec
   ReturnObj$LambdaCpue <- LambdaCpue
@@ -1694,10 +1751,19 @@ ReadRecruitFile <- function(RecruitFile,GeneralSpecs)
   # Larval / puerulus conditions
   Index <- MatchTable(RecruitFile,Char1="#",Char2="Puerulus",Char3="Power");
   npars <- as.numeric(RecruitFile[Index+1,1])
+  # Optional column 9: post-settlement process SD (log-recruitment scale) for each puerulus area.
+  # Missing / non-numeric (e.g. the start of a '# comment') -> 0, which leaves the likelihood unchanged.
+  LarProcSD <- rep(0, GeneralSpecs$Narea)
   if(npars>0){
   LarparsLink <- as.numeric(RecruitFile[(Index+3):(Index+npars+2),5])
   LarparsPrior <- apply(as.matrix(RecruitFile[(Index+3):(Index+npars+2),6:8]),2,as.numeric)
+  if (ncol(RecruitFile) >= 9) {
+    tmp <- suppressWarnings(as.numeric(RecruitFile[(Index+3):(Index+npars+2),9]))
+    tmp[is.na(tmp)] <- 0
+    LarProcSD[seq_len(min(npars, GeneralSpecs$Narea))] <- tmp[seq_len(min(npars, GeneralSpecs$Narea))]
+  }
   } else {LarparsLink <- 0; LarparsPrior <- matrix(c(0,0,0),ncol=3) }
+  write(paste("Puerulus process SD (log-recruitment scale):", paste(LarProcSD, collapse=" ")),EchoFile,append=T)
 
   Index <- MatchTable(RecruitFile,Char1="#",Char2="Bias",Char3="ramp")+1;
   Bias_Ramp_Yr1 <- as.numeric(RecruitFile[Index,1])-GeneralSpecs$Year1;
@@ -1722,6 +1788,7 @@ ReadRecruitFile <- function(RecruitFile,GeneralSpecs)
   ReturnObj$RecparsPrior <- RecparsPrior
   ReturnObj$LarparsLink <- LarparsLink
   ReturnObj$LarparsPrior <- LarparsPrior
+  ReturnObj$LarProcSD <- LarProcSD
   ReturnObj$Bias_Ramp_Yr1  <- Bias_Ramp_Yr1;
   ReturnObj$Bias_Ramp_Yr2  <- Bias_Ramp_Yr2;
   ReturnObj$Bias_Ramp_Yr3  <- Bias_Ramp_Yr3;
@@ -2208,7 +2275,7 @@ ReadInitialValues <- function(ControlFile,SelexFile,RetainFile,RecruitFile,Growt
   # Main parameters
   # R0, M-bar, M-at-age-offset, WjotyesScaleM, RedsScaleQ, SigmaR
   OK <- 1
-  NmainPars = 5+(GeneralSpecs$Nage)+GeneralSpecs$Narea;                       #// 5 is no virgin M
+  NmainPars = 6+(GeneralSpecs$Nage)+GeneralSpecs$Narea;                       #// 5 is no virgin M
   Index <- MatchTable(ControlFile,Char1="#",Char2="Basic",Char3="parameters");
   MainPars <- rep(0,NmainPars)
   MainBnd <- matrix(0,nrow=NmainPars,ncol=2)
@@ -2402,6 +2469,19 @@ ReadInitialValues <- function(ControlFile,SelexFile,RetainFile,RecruitFile,Growt
   else { efPhase[1] <- -100 }
   if(is.na(sum(efPars))) { warning("\nThere are NA's in Efficiency Pars\n", call. = FALSE); OK <- 0   }
 
+  # Temporal M multipliers (CONTROL.DAT, optional). One dummy fixed parameter if none.
+  TMrows <- TemporalMRows(ControlFile)
+  NTempM <- length(TMrows)
+  TempMPars <- 1
+  TempMBnd <- matrix(c(0,10),nrow=1,ncol=2)
+  TempMPhase <- -100
+  if (NTempM > 0) {
+    TempMPars <- as.numeric(ControlFile[TMrows,7])
+    TempMBnd <- cbind(as.numeric(ControlFile[TMrows,5]), as.numeric(ControlFile[TMrows,6]))
+    TempMPhase <- as.numeric(ControlFile[TMrows,8])
+  }
+  if(is.na(sum(TempMPars))) { warning("\nThere are NA's in TemporalM Pars\n", call. = FALSE); OK <- 0   }
+
   if(OK==1) { message("All initial parameters are provided")}
   ReturnObj <- NULL
   ReturnObj$MainPars$Initial <- MainPars
@@ -2437,6 +2517,9 @@ ReadInitialValues <- function(ControlFile,SelexFile,RetainFile,RecruitFile,Growt
  ReturnObj$GrowthPars$Initial <- GrowthPars
  ReturnObj$GrowthPars$Bnd <- GrowthBnd
  ReturnObj$GrowthPars$Phase <- GrowthPhase
+ ReturnObj$TemporalMPars$Initial <- TempMPars
+ ReturnObj$TemporalMPars$Bnd <- TempMBnd
+ ReturnObj$TemporalMPars$Phase <- TempMPhase
  return(ReturnObj)
 
 }

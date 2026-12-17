@@ -1,6 +1,20 @@
 #include <TMB.hpp>
 #include "include/RLhpp.hpp"
 
+// -------------------------------------------------------------------------------------------------------------------
+// Temporal M multiplier for a given area, age and model year (TemporalM section of CONTROL.DAT).
+// Burn-in years (Iyear < 0) use the FIRST model year's multiplier, so the burn-in (and the virgin
+// equilibrium in VirginN, which must match it) reflect any TemporalM block covering the first year;
+// projection years carry forward the last model year.
+template <class Type>
+Type MyrMult(dataSet<Type> &dat, int Iarea, int Iage, int Iyear){
+  if (dat.NTempM <= 0) return Type(1.0);
+  int Jyear = Iyear;
+  if (Jyear < 0) Jyear = 0;
+  if (Jyear > dat.Nyear-1) Jyear = dat.Nyear-1;
+  return dat.MmultYr(Iarea,Iage,Jyear);
+}
+
 
 // Big changes made by Simon .  Density dependent mortality, legal biomass, area-specific burn-in years, Growth parameterised
 
@@ -93,7 +107,7 @@ vector<Type> Hybrid(dataSet<Type> &dat, array<Type> &N, array<Type> &selretwght,
         for (int Isize=0;Isize<Nlen(Isex);Isize++)
         {
           if(dat.IsRed(Isex,Iage,AreaPass,StepPass)==0) {ScaleWhiteM = MWhitesPar;} else {ScaleWhiteM = 1.0;}
-          Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*ScaleWhiteM;
+          Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*MyrMult(dat,AreaPass,Iage,YearPass)*ScaleWhiteM;
           for (int Ifleet=0;Ifleet<Nfleet;Ifleet++)
             if (dat.Area_fleet(AreaPass,Ifleet)==1)
             {
@@ -124,7 +138,7 @@ vector<Type> Hybrid(dataSet<Type> &dat, array<Type> &N, array<Type> &selretwght,
           for (int Isize=0;Isize<Nlen(Isex);Isize++)
           {
             if(dat.IsRed(Isex,Iage,AreaPass,StepPass)==0) {ScaleWhiteM = MWhitesPar;} else {ScaleWhiteM = 1.0;}
-            Z_rate(Isex,Iage,Isize)  = dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*ScaleWhiteM + Z_adjuster*(Z_rate(Isex,Iage,Isize)-dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*ScaleWhiteM);
+            Z_rate(Isex,Iage,Isize)  = dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*MyrMult(dat,AreaPass,Iage,YearPass)*ScaleWhiteM + Z_adjuster*(Z_rate(Isex,Iage,Isize)-dat.TimeStepLen(YearPass,StepPass)*M(AreaPass,Iage)*MyrMult(dat,AreaPass,Iage,YearPass)*ScaleWhiteM);
             Z_rate2(Isex,Iage,Isize) = (1-exp(-Z_rate(Isex,Iage,Isize)))/Z_rate(Isex,Iage,Isize);
           }
 
@@ -443,7 +457,7 @@ Type SetUpRecruit(dataSet<Type> &dat,  vector<Type> &RecruitPars, vector<Type> &
               }
               for (int Isex=0;Isex<dat.Nsex;Isex++)
               {
-                ActRecruitAreaSexDist(Year,Istep,Iarea,Isex) = AreaPar*SexSplit(Isex);
+                ActRecruitAreaSexDist(Year,Istep,Iarea,Isex) = AreaPar;
                 Total += ActRecruitAreaSexDist(Year,Istep,Iarea,Isex);
               }
             }
@@ -673,14 +687,7 @@ matrix<Type> SetUpGrow(dataSet<Type> &dat,  vector<Type> &GrowthPars ){
 // OneTimeStep
 
 template <class Type>
-vector<Type> OneTimeStep(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type> &Hrate,
-                         matrix<Type> &ActSelex, matrix<Type> &ActReten, matrix<Type> &ActLegal, matrix<Type> &ActMove,
-                         matrix<Type> &WeightLen, matrix<Type> M,
-                         int Iyear, int Istep, array<Type> &ActGrowth, matrix<Type> &RecruitFrac, Type Rbar,
-                         int IsVirgin, matrix<Type> &Feqn2, array <Type> &ActRecruitAreaSexDist, array <Type> &ActRecruitLenDist,
-                         vector<Type> &ActRecDev, vector<Type> &MatBio, matrix<Type> &MatBioArea, matrix<Type> &RecruitmentByArea,
-                         vector<Type>BiasMult, Type SigmaR, Type QRedsPar, Type MWhitesPar,
-                         vector<Type> &VirginBio, vector<Type> &CurrentBio){
+vector<Type> OneTimeStep(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type> &Hrate,matrix<Type> &ActSelex, matrix<Type> &ActReten, matrix<Type> &ActLegal, matrix<Type> &ActMove, matrix<Type> &WeightLen, matrix<Type> M,int Iyear, int Istep, array<Type> &ActGrowth, matrix<Type> &RecruitFrac, Type Rbar,int IsVirgin, matrix<Type> &Feqn2, array <Type> &ActRecruitAreaSexDist, array <Type> &ActRecruitLenDist,vector<Type> &ActRecDev, vector<Type> &MatBio, matrix<Type> &MatBioArea, matrix<Type> &RecruitmentByArea,vector<Type>BiasMult, Type SigmaR, Type QRedsPar, Type MWhitesPar,vector<Type> &VirginBio, vector<Type> &CurrentBio, matrix<Type> &DDMult, Type DDpower, int DDvirgin){
 
   array<Type> Z_rate(dat.Nsex,dat.Nage,dat.MaxLen);                             // total mortality
 
@@ -706,6 +713,37 @@ vector<Type> OneTimeStep(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, arr
     { YearAdjust1 = Iyear; YearAdjust2 = Iyear;}
   else
   { YearAdjust1 = Iyear; YearAdjust2 = dat.Nyear-1;}
+
+  // Density-dependent M (set once per year, at the start of time-step 0 and before recruitment, so it is
+  // measured the same way as VirginBio). Logistic (Hill) form in B/B0 by area, B = total biomass:
+  //   DDMult = 1 + DensityM x invlogit(DDshape x [log(B/B0) - log(DDB50)])
+  //          = 1 + DensityM x (B/B0)^DDshape / (DDB50^DDshape + (B/B0)^DDshape)
+  // M stays close to base M when fished down, rises smoothly through DDB50 and levels off at
+  // M x (1 + DensityM), so DensityM is the MAXIMUM (asymptotic) increase in M and M cannot blow up
+  // when B > B0. DDshape sets steepness, DDB50 the B/B0 at half the maximum increase
+  // (DDshape 10, DDB50 0.9: +7.5% of the full rise at 0.7 B0, +24% at 0.8, +50% at 0.9, +74% at B0).
+  // DensityM = 0 gives DDMult = 1 exactly (no density dependence). DDvirgin = 1 forces B/B0 = 1 (used
+  // while B0 itself is being found, so B0 is the unfished equilibrium at
+  // M x (1 + DensityM x invlogit(-DDshape x log(DDB50)))).
+  const Type DDshape = Type(10.0);
+  const Type DDB50   = Type(0.9);
+  if (Istep==0)
+    for (int Iarea=0;Iarea<dat.Narea;Iarea++)
+    {
+      Type Bnow = 0;
+      for (int Isex=0;Isex<dat.Nsex;Isex++)
+        for (int Iage=0;Iage<dat.Nage;Iage++)
+          for (int Isize=0;Isize<dat.Nlen(Isex);Isize++)
+            Bnow += N(Iarea,dat.BurnIn+Iyear,0,Isex,Iage,Isize) * WeightLen(Isex,Isize);
+      Type Brel = Type(1.0);
+      if (DDvirgin == 0) Brel = Bnow/(VirginBio(Iarea)+Type(1e-10));
+      Type DDfrac = invlogit(DDshape*(log(Brel+Type(1e-10)) - log(DDB50)));   // 0 -> 1 as B/B0 rises
+      DDMult(dat.BurnIn+Iyear,Iarea) = Type(1.0) + DDpower*DDfrac;
+    }
+  // M is passed by value, so scaling it here applies DD to Hybrid() and to Z for this time-step only
+  for (int Iarea=0;Iarea<dat.Narea;Iarea++)
+    for (int Iage=0;Iage<dat.Nage;Iage++)
+      M(Iarea,Iage) *= DDMult(dat.BurnIn+Iyear,Iarea);
 
   // Recruitment (at the start of the time-step)
   RecruitPointer = dat.RecruitPnt(YearAdjust1,Istep);
@@ -748,7 +786,7 @@ vector<Type> OneTimeStep(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, arr
   for (int Ifleet=0;Ifleet<dat.Nfleet;Ifleet++) {
     for (int Isex=0;Isex<dat.Nsex;Isex++) {
       for (int Iage=0;Iage<dat.Nage;Iage++) {
-        if(dat.IsRed(Isex,Iage,dat.Fleet_area(Ifleet),Istep)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
+        if(dat.IsRed(Isex,Iage,dat.Fleet_area(Ifleet),Istep)==1 && dat.MorphQFleet(Ifleet)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
         if (Iyear<dat.Nyear)
         {
           SelPointer = dat.SelPnt(Isex,Iage,Ifleet,YearAdjust1,Istep);
@@ -808,9 +846,9 @@ vector<Type> OneTimeStep(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, arr
         for (int Isize=0;Isize<dat.Nlen(Isex);Isize++)
         {
           if (Iyear <= 0){
-            Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(0,Istep)*M(Iarea,Iage)*ScaleWhiteM;}
+            Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(0,Istep)*M(Iarea,Iage)*MyrMult(dat,Iarea,Iage,Iyear)*ScaleWhiteM;}
           else{
-            Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(Iyear,Istep)*M(Iarea,Iage)*ScaleWhiteM;}
+            Z_rate(Isex,Iage,Isize) = dat.TimeStepLen(Iyear,Istep)*M(Iarea,Iage)*MyrMult(dat,Iarea,Iage,Iyear)*ScaleWhiteM;}
           for (int Ifleet=0;Ifleet<dat.Nfleet;Ifleet++)
             if(dat.Area_fleet(Iarea,Ifleet)==1)
             {
@@ -1147,8 +1185,16 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
   NeglogLikelihood = 0;
 
   int Iarea, Idata,Iyr;
-  Type Obs,CV,ncnt,SS,Residual;
+  Type Obs,CV,CVmeas,Sproc,ncnt,SS,Residual;
   vector<Type> qestLar(dat.Narea);
+
+  // Post-settlement process error (LarProcSD, by area, RECRUITSPEC.DAT puerulus block col 9).
+  // Specified on the log-RECRUITMENT scale, so it does not change when PuerPowPars (p) changes.
+  // Lognormal option: predicted log puerulus = log q + log(R)/p, so a recruitment-scale SD of
+  // Sproc becomes Sproc/p on the puerulus scale, giving CVeff = sqrt(CVmeas^2 + (Sproc/p)^2).
+  // CVeff is used in the analytic q and the residual, and log(CVeff/CVmeas) is added per point
+  // (needed once CVeff depends on the estimated p). Sproc = 0 reproduces the old likelihood exactly.
+  // Normal option (LarvalLikeOpt != 0) is unchanged: LarProcSD is ignored there.
 
   if(thedata.NLarvalData>0){
     for (Iarea=0;Iarea<dat.Narea;Iarea++){
@@ -1161,6 +1207,7 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
     for (Iarea=0;Iarea<dat.Narea;Iarea++)
     {
       // Calculate the q-value
+      Sproc = thedata.LarProcSD(Iarea);
       qestLar(Iarea) = 0;
       ncnt = 0;
       for (Idata=0;Idata<thedata.NLarvalData;Idata++)
@@ -1169,9 +1216,12 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
           Iyr = thedata.Lar_dataI(Idata,1)+thedata.Larval_Offset;
           Obs = thedata.Lar_dataR(Idata,0);
           if (thedata.LarvalLikeOpt == 0)
-            CV = thedata.Lar_dataR(Idata,1)/Obs;
+          {
+            CVmeas = thedata.Lar_dataR(Idata,1)/Obs;
+            CV = sqrt(CVmeas*CVmeas + square(Sproc/PuerPowPars(Iarea)));
+          }
           else
-            CV = thedata.Lar_dataR(Idata,2);
+            CV = thedata.Lar_dataR(Idata,1);
           if (Iyr < dat.BurnIn+dat.Nyear+dat.Nproj)
           {
             if (thedata.LarvalLikeOpt == 0)
@@ -1182,7 +1232,7 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
             else
             {
               qestLar(Iarea) += Obs*PuerulusByArea(Iarea,Iyr)/(CV*CV);
-              ncnt += Obs*Obs/(CV*CV);
+              ncnt += PuerulusByArea(Iarea,Iyr)*PuerulusByArea(Iarea,Iyr)/(CV*CV);   // was Obs*Obs/(CV*CV)
             }
           }
         }
@@ -1200,7 +1250,10 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
           Iyr = thedata.Lar_dataI(Idata,1)+thedata.Larval_Offset;
           Obs = thedata.Lar_dataR(Idata,0);
           if (thedata.LarvalLikeOpt == 0)
-            CV = thedata.Lar_dataR(Idata,1)/Obs;
+          {
+            CVmeas = thedata.Lar_dataR(Idata,1)/Obs;
+            CV = sqrt(CVmeas*CVmeas + square(Sproc/PuerPowPars(Iarea)));
+          }
           else
             CV = thedata.Lar_dataR(Idata,1);
           if (Iyr < dat.BurnIn+dat.Nyear+dat.Nproj)
@@ -1212,6 +1265,7 @@ Type LarvalLikelihood(dataSet<Type> &dat, TheData<Type> &thedata,  matrix<Type> 
               Residual = (Obs - qestLar(Iarea)*PuerulusByArea(Iarea,Iyr))/CV;
             PredLarval(Idata,1) = Residual;
             SS += Residual*Residual/2.0;
+            if (thedata.LarvalLikeOpt == 0) SS += log(CV) - log(CVmeas);   // normalising term; 0 when Sproc = 0
           }
         }
       LarvalLikeComps(Iarea) = SS;
@@ -1263,7 +1317,8 @@ array<Type> VirginN(dataSet<Type> &dat, array<Type> &Z, array<Type> &Hrate,
         for (int Istep=0;Istep<dat.Nstep;Istep++)
         {
           if(dat.IsRed(Isex,Iage,Iarea,Istep)==0) {ScaleWhiteM = MWhitesPar;} else {ScaleWhiteM = 1.0;}
-          Mtot += dat.TimeStepLen(0,Istep)*M(Iarea,Iage)*ScaleWhiteM;
+          // First-year TemporalM multiplier, so the equilibrium matches the burn-in in OneTimeStep()
+          Mtot += dat.TimeStepLen(0,Istep)*M(Iarea,Iage)*MyrMult(dat,Iarea,Iage,0)*ScaleWhiteM;
         }
         if(dat.IsRed(Isex,Iage,Iarea,0)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
         Offset = Iarea*dat.Nage*dat.MaxLen+Iage*dat.MaxLen;
@@ -1393,7 +1448,7 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
                  vector<Type> &ActRecDev, array<Type> &Ninit, vector<Type> &MatBio, matrix<Type> &MatBioArea,
                  matrix<Type> &RecruitmentByArea, vector<Type> BiasMult, Type SigmaR, Type QRedsPar, Type MWhitesPar,
                  vector<Type> &VirginBio, vector<Type> &VirginLegalBio, array<Type> &VirginNvec, array<Type> &VirginBioAtLen,
-                 matrix<Type> &LegalRef,vector<Type> &CurrentBio) {
+                 matrix<Type> &LegalRef,vector<Type> &CurrentBio, matrix<Type> &DDMult, Type DDpower) {
 
   Type Initial_pen;
   int IsVirgin;                                                           // Set to 1 for unfished state
@@ -1404,7 +1459,8 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
   array<Type> Fvals(dat.Nfleet,dat.Num_Iteration,dat.Nstep);                             // Storage for tuning of Fs
   array<Type> Ninit2(dat.Narea,dat.Nsex,dat.Nage,dat.MaxLen);
 
-  Ninit = VirginN(dat, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, ActGrowth, RecruitFrac,
+  matrix<Type> Mvirgin = M * (Type(1.0) + DDpower);   // analytic equilibrium at the M an unfished stock (B = B0) has
+  Ninit = VirginN(dat, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, Mvirgin, ActGrowth, RecruitFrac,
                   Rbar, ActRecruitAreaSexDist, ActRecruitLenDist, ActRecDev, QRedsPar, MWhitesPar, Type(0.0));
   //  Get bare bones numbers by area, sex, age and length - one recruitment / move / grow - no F Mort.
 
@@ -1433,13 +1489,13 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
     for (int Iyear=-dat.BurnIn;Iyear<-dat.BurnIn+1;Iyear++)
       for (int Istep=0;Istep<dat.Nstep;Istep++)
         XX = OneTimeStep(dat, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn3,ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,
-                         VirginBio, CurrentBio);
+                         VirginBio, CurrentBio, DDMult, DDpower, 0);
 
     // Multiyear projection with No F (F set to Zero) This updates the future time-step under no fishing
     for (int Iyear=-dat.BurnIn+1;Iyear<dat.Tune_Years;Iyear++)
       for (int Istep=0;Istep<dat.Nstep;Istep++)
         XX = OneTimeStep(dat, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn2,ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,
-                         VirginBio, CurrentBio);
+                         VirginBio, CurrentBio, DDMult, DDpower, 0);
 
     for (int Iarea=0;Iarea<dat.Narea;Iarea++)
       for (int Istep=0;Istep<dat.Nstep;Istep++)
@@ -1479,13 +1535,16 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
         for (int Isize=0;Isize<dat.Nlen(Isex);Isize++)
         {  N(Iarea,0,0,Isex,Iage,Isize) = Ninit(Iarea,Isex,Iage,Isize); }
 
+  // B0: unfished equilibrium with M at its B = B0 level (DDvirgin = 1 fixes B/B0 = 1, multiplier 1 + DensityM),
+  // so afterwards an unfished stock at B0 gets exactly the M that produced it.
+  // (VirginBio before this point is Ninit-based / post-recruitment and is not a valid DD reference.)
   for (int Iyear=-dat.BurnIn;Iyear<0;Iyear++)
     for (int Istep=0;Istep<dat.Nstep;Istep++)
       XX = OneTimeStep(dat, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M,
                        Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn3,
                        ActRecruitAreaSexDist, ActRecruitLenDist, ActRecDev, MatBio, MatBioArea,
                        RecruitmentByArea, BiasMult, SigmaR, QRedsPar, MWhitesPar,
-                       VirginBio, CurrentBio);
+                       VirginBio, CurrentBio, DDMult, DDpower, 1);
 
   // Virgin biomass from end of no-F burn-in at the designated biology time step
   VirginBio.setZero(); VirginLegalBio.setZero();VirginNvec.setZero(); VirginBioAtLen.setZero();
@@ -1516,7 +1575,7 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
                        Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn3,
                        ActRecruitAreaSexDist, ActRecruitLenDist, ActRecDev, MatBio, MatBioArea,
                        RecruitmentByArea, BiasMult, SigmaR, QRedsPar, MWhitesPar,
-                       VirginBio, CurrentBio);
+                       VirginBio, CurrentBio, DDMult, DDpower, 0);
 
   // Multiyear projection with area-specific F
   for (int Iyear=-dat.BurnIn+1;Iyear<0;Iyear++){
@@ -1530,7 +1589,7 @@ Type InitializeN(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, array<Type>
                        Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn4,
                        ActRecruitAreaSexDist, ActRecruitLenDist, ActRecDev, MatBio, MatBioArea,
                        RecruitmentByArea, BiasMult, SigmaR, QRedsPar, MWhitesPar,
-                       VirginBio, CurrentBio);}}
+                       VirginBio, CurrentBio, DDMult, DDpower, 0);}}
 
   return(Initial_pen);
 
@@ -1552,7 +1611,7 @@ vector<Type> CatchByNumAge(dataSet<Type> &dat, array<Type> &N, array<Type> &Z,ar
   // Need to set selectivity
   for (int Isex=0;Isex<dat.Nsex;Isex++) {
     for (int Iage=0;Iage<dat.Nage;Iage++) {
-      if(dat.IsRed(Isex,Iage,Iarea,Istep)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
+      if(dat.IsRed(Isex,Iage,Iarea,Istep)==1 && dat.MorphQFleet(Ifleet)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
       SelPointer = dat.SelPnt(Isex,Iage,Ifleet,Iyear,Istep);
       RetPointer = dat.RetPnt(Isex,Iage,Ifleet,Iyear,Istep);
       LegalPointer = dat.LegalFleetPnt(Isex,Iage,Ifleet,Iyear,Istep);
@@ -1594,7 +1653,7 @@ vector<Type> DiscardByFleet(dataSet<Type> &dat, array<Type> &N, array<Type> &Z, 
 
   for (int Isex=0;Isex<dat.Nsex;Isex++) {
     for (int Iage=0;Iage<dat.Nage;Iage++) {
-      if(dat.IsRed(Isex,Iage,Iarea,Istep)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
+      if(dat.IsRed(Isex,Iage,Iarea,Istep)==1 && dat.MorphQFleet(Ifleet)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
       if (Iyear < dat.Nyear)
       {
         SelPointer = dat.SelPnt(Isex,Iage,Ifleet,Iyear,Istep);
@@ -1668,7 +1727,7 @@ Type TagDym(dataSet<Type> &dat, TheData<Type> &thedata, int SexPass, int GrpPass
             array<Type> &ActGrowth,matrix<Type> &ActMove,
             matrix<Type> &M, array<Type> &Hrate, Type QRedsPar, Type MWhitesPar,
             array<Type> &RecapNum, matrix<Type> &NotReported,
-            matrix<Type> &TagLike1, matrix<Type> &TagLike2, array<Type> &PredTagSize) {
+            matrix<Type> &TagLike1, matrix<Type> &TagLike2, array<Type> &PredTagSize, matrix<Type> &DDMult) {
 
   int Jyear, Kyear;
   int SelPointer, RetPointer, LegalPointer, GrowthPointer, MovePointer, IdestArea;
@@ -1704,6 +1763,7 @@ Type TagDym(dataSet<Type> &dat, TheData<Type> &thedata, int SexPass, int GrpPass
 
   NotReported(SexPass, GrpPass) = 0;
   CumReleases = 0;
+  if (thedata.NrelTotal(SexPass, GrpPass) <= 0) return(NeglogLikelihood);
 
   int Year1Tag_val = thedata.Year1Tag(GrpPass);
   int start_year = Year1Tag_val - dat.First_yr;
@@ -1759,7 +1819,7 @@ Type TagDym(dataSet<Type> &dat, TheData<Type> &thedata, int SexPass, int GrpPass
       for (int Ifleet=0; Ifleet<Nfleet; Ifleet++)
         for (int Iage=0; Iage<Nage; Iage++)
         {
-          if(dat.IsRed(SexPass,Iage,dat.Fleet_area(Ifleet),Istep)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
+          if(dat.IsRed(SexPass,Iage,dat.Fleet_area(Ifleet),Istep)==1 && dat.MorphQFleet(Ifleet)==1) {ScaleRedQ = QRedsPar;} else {ScaleRedQ = 1.0;}
           SelPointer = dat.SelPnt(SexPass,Iage,Ifleet,Iyear,Istep);
           RetPointer = dat.RetPnt(SexPass,Iage,Ifleet,Iyear,Istep);
           LegalPointer = dat.LegalFleetPnt(SexPass,Iage,Ifleet,Iyear,Istep);
@@ -1786,7 +1846,7 @@ Type TagDym(dataSet<Type> &dat, TheData<Type> &thedata, int SexPass, int GrpPass
           if(dat.IsRed(SexPass,Iage,Iarea,Istep)==0) {ScaleWhiteM = MWhitesPar;} else {ScaleWhiteM = 1.0;}
           for (int Isize=0; Isize<dat.Nlen(SexPass); Isize++)
           {
-            M_rate_Tag(Iarea,Iage,Isize) = dat.TimeStepLen(Iyear,Istep)*M(Iarea,Iage)*ScaleWhiteM+dat.TimeStepLen(Iyear,Istep)*thedata.TagLossRate;
+            M_rate_Tag(Iarea,Iage,Isize) = dat.TimeStepLen(Iyear,Istep)*M(Iarea,Iage)*MyrMult(dat,Iarea,Iage,Iyear)*DDMult(dat.BurnIn+Iyear,Iarea)*ScaleWhiteM+dat.TimeStepLen(Iyear,Istep)*thedata.TagLossRate;
             Z_rate_Tag(Iarea,Iage,Isize) = M_rate_Tag(Iarea,Iage,Isize);
             for (int Ifleet=0; Ifleet<Nfleet; Ifleet++)
               if (dat.Area_fleet(Iarea,Ifleet)==1)
@@ -1985,6 +2045,8 @@ Type TagDym(dataSet<Type> &dat, TheData<Type> &thedata, int SexPass, int GrpPass
 
   return(NeglogLikelihood);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
 template<class Type>
 Type objective_function<Type>::operator() ()
 {
@@ -2064,6 +2126,10 @@ Type objective_function<Type>::operator() ()
   DATA_MATRIX(MoveparsPrior); dataset.MoveparsPrior = MoveparsPrior;
   DATA_IVECTOR(GrowparsLink); dataset.GrowparsLink = GrowparsLink;
   DATA_MATRIX(GrowparsPrior); dataset.GrowparsPrior = GrowparsPrior;
+  DATA_INTEGER(NTempM); dataset.NTempM = NTempM;                 // Number of TemporalM rows (0 = none)
+  DATA_IMATRIX(TempMSpec);                                       // year1, year2 (model-year index), age, area (0-based)
+  DATA_IVECTOR(TempMparsLink);
+  DATA_MATRIX(TempMparsPrior);
   DATA_IVECTOR(LarparsLink); dataset.LarparsLink = LarparsLink;
   DATA_MATRIX(LarparsPrior); dataset.LarparsPrior = LarparsPrior;
   DATA_SCALAR(Bias_Ramp_Yr1); dataset.Bias_Ramp_Yr1 = Bias_Ramp_Yr1;
@@ -2107,6 +2173,7 @@ Type objective_function<Type>::operator() ()
   DATA_INTEGER(NLarvalData); thedata.NLarvalData = NLarvalData;
   DATA_IMATRIX(Lar_dataI); thedata.Lar_dataI = Lar_dataI;
   DATA_MATRIX(Lar_dataR); thedata.Lar_dataR = Lar_dataR;
+  DATA_VECTOR(LarProcSD); thedata.LarProcSD = LarProcSD;          // post-settlement process SD by area (log-recruitment scale)
   DATA_ARRAY(EnvData); thedata.EnvData = EnvData;
   DATA_INTEGER(IsTagData); thedata.IsTagData = IsTagData;
   DATA_INTEGER(NtagGroups); thedata.NtagGroups = NtagGroups;
@@ -2128,7 +2195,7 @@ Type objective_function<Type>::operator() ()
   DATA_MATRIX(NotReportedObs); thedata.NotReportedObs = NotReportedObs;
   DATA_ARRAY(PropRepSplit); thedata.PropRepSplit = PropRepSplit;
   DATA_VECTOR(FixedSigmaCpue); thedata.FixedSigmaCpue = FixedSigmaCpue;
-  DATA_IVECTOR(MorphQFleet); thedata.MorphQFleet = MorphQFleet;
+  DATA_IVECTOR(MorphQFleet); thedata.MorphQFleet = MorphQFleet; dataset.MorphQFleet = MorphQFleet;
 
   DATA_INTEGER(NcatchDataSeries); thedata.NcatchDataSeries = NcatchDataSeries;
   DATA_IVECTOR(FixSigmaCatchN); thedata.FixSigmaCatchN = FixSigmaCatchN;
@@ -2158,6 +2225,7 @@ Type objective_function<Type>::operator() ()
   PARAMETER_VECTOR(RecSpatDevs);
   PARAMETER_VECTOR(MovePars);
   PARAMETER_VECTOR(GrowthPars);
+  PARAMETER_VECTOR(TemporalMPars);
   PARAMETER(dummy);
 
   matrix <Type> M(Narea, Nage);
@@ -2365,6 +2433,38 @@ Type objective_function<Type>::operator() ()
     }
   }
 
+  //// Deal with TemporalM Pars //////
+  // Apply priors on TemporalM Pars if requested
+  Type TempMParPriorPen = 0;
+  nrowMP = TempMparsPrior.rows();
+  for (int r=0; r<nrowMP; r++) {
+    // Normal prior
+    if(TempMparsPrior(r,0)==1){
+      TempMParPriorPen += -dnorm(TemporalMPars(r,0), TempMparsPrior(r,1), TempMparsPrior(r,2), true);
+    }
+    // Gamma prior
+    if(TempMparsPrior(r,0)==2){
+      ScaleMP = square(TempMparsPrior(r,2))/TempMparsPrior(r,1);
+      ShapeMP = TempMparsPrior(r,1)/ScaleMP;
+      TempMParPriorPen += -dgamma(TemporalMPars(r,0), ShapeMP, ScaleMP, true);
+    }
+    // Log-normal prior
+    if(TempMparsPrior(r,0)==3){
+      Type mulog  = log(TempMparsPrior(r,1)) - Type(0.5) * log(Type(1.0) + square(TempMparsPrior(r,2)/TempMparsPrior(r,1)));
+      Type sdlog  = sqrt(log(Type(1.0) + square(TempMparsPrior(r,2)/TempMparsPrior(r,1))));
+      TempMParPriorPen += -dnorm(log(TemporalMPars(r,0)), mulog, sdlog, true) + log(TemporalMPars(r,0));
+    }
+  }
+
+  // Adjust parameters to account for linked parameters
+  for(int mp=0;mp<TempMparsLink.size();mp++){
+    if(TempMparsLink(mp)>0) TemporalMPars(mp)=TemporalMPars(TempMparsLink(mp)-1);
+    if(TempMparsLink(mp)<0){                     /// change link value to +ive and then add that parameter to the current parameter
+      Link = -1 * TempMparsLink(mp);
+      TemporalMPars(mp) += TemporalMPars(Link-1);
+    }
+  }
+
   //// Deal with Puerulus Pars //////
   // Apply priors on Puerulus Pars if requested
   Type LarParPriorPen = 0;
@@ -2402,10 +2502,27 @@ Type objective_function<Type>::operator() ()
   for(int Iarea=0;Iarea<Narea;Iarea++){
     for (int Iage=0;Iage<Nage;Iage++){
       M(Iarea,Iage) =   MainPars(1+Iarea) * MainPars(1+Narea+Iage); }}
-  MWhitesPar = MainPars(1+Narea+Nage);
-  QRedsPar = MainPars(2+Narea+Nage);
-  SigmaR = MainPars(3+Narea+Nage);
-  SigmaSpat = MainPars(4+Narea+Nage);
+
+  // Temporal M multipliers by area, age and model year: product of every TemporalM row covering the cell
+  array<Type> MmultYr(Narea,Nage,Nyear);
+  for (int Iarea=0;Iarea<Narea;Iarea++)
+    for (int Iage=0;Iage<Nage;Iage++)
+      for (int Iyear=0;Iyear<Nyear;Iyear++) MmultYr(Iarea,Iage,Iyear) = Type(1.0);
+  for (int r=0; r<NTempM; r++)
+    for (int Iyear=TempMSpec(r,0); Iyear<=TempMSpec(r,1); Iyear++)
+      MmultYr(TempMSpec(r,3),TempMSpec(r,2),Iyear) *= TemporalMPars(r);
+  dataset.MmultYr = MmultYr;
+  // Density-dependent M ("DensityM" row, straight after the age multipliers):
+  // M(area,year) = M0(area,age) x TemporalM x (1 + DensityM x (B/B0)^10). DensityM = 0 -> no density dependence;
+  // M0 is M for a fished-down stock, and M at B0 is M0 x (1 + DensityM). Keep DensityM > -1.
+  if (MainPars.size() < 6+Narea+Nage)
+    Rf_error("MainPars has %d values but %d are needed (DensityM row after the age multipliers). Update the R code that reads the Basic parameters block.",
+             (int)MainPars.size(), 6+Narea+Nage);
+  Type DDpower = MainPars(1+Narea+Nage);
+  MWhitesPar = MainPars(2+Narea+Nage);
+  QRedsPar = MainPars(3+Narea+Nage);
+  SigmaR = MainPars(4+Narea+Nage);
+  SigmaSpat = MainPars(5+Narea+Nage);
 
   //for (int Iarea=0;Iarea<Narea;Iarea++) LogRinitial(Iarea) = MainPars(4+Narea+Nage+Iarea);
   //Finitial = exp(MainPars(4+2*Narea+Nage));
@@ -2448,6 +2565,7 @@ Type objective_function<Type>::operator() ()
   array<Type> Z(Narea, BurnIn+Nyear+MaxProjYr+1, Nstep, Nsex, Nage, MaxLen); Z.setZero();  // Z matrix
   vector<Type> Recruits(BurnIn+Nyear+MaxProjYr+1);                                         // Recruitment output
   vector<Type> BiasMult(BurnIn+Nyear+MaxProjYr+1);                                         // Bias correction factor
+  matrix<Type> DDMult(BurnIn+Nyear+MaxProjYr+1,Narea); DDMult.fill(Type(1.0));             // Density-dependent M multiplier by year (incl. burn-in) and area
   array<Type>  Ninit(Narea,Nsex,Nage,MaxLen);
   vector<Type> MatBio(BurnIn+Nyear+MaxProjYr+1);
   matrix<Type> MatBioArea(Narea,BurnIn+Nyear+MaxProjYr+1);
@@ -2606,7 +2724,7 @@ Type objective_function<Type>::operator() ()
   // {
   Initial_pen = InitializeN(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, ActGrowth, RecruitFrac,
                             Rbar, ActRecruitAreaSexDist, ActRecruitLenDist, ActRecDev, Ninit,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,
-                            VirginBio, VirginLegalBio, VirginNvec, VirginBioAtLen, LegalRef, CurrentBio);
+                            VirginBio, VirginLegalBio, VirginNvec, VirginBioAtLen, LegalRef, CurrentBio, DDMult, DDpower);
   // }
 
   // Set up initial state (alternative)
@@ -2652,7 +2770,7 @@ Type objective_function<Type>::operator() ()
   //   for (int Iyear=-Nage;Iyear<0;Iyear++)
   //    for (int Istep=0;Istep<Nstep;Istep++)
   //     {
-  //      XX = OneTimeStep(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar,IsVirgin, Feqn2, ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,VirginBio, CurrentBio);
+  //      XX = OneTimeStep(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar,IsVirgin, Feqn2, ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,VirginBio, CurrentBio, DDMult, DDpower, 0);
   //     } // year and season
   //   }
 
@@ -2711,7 +2829,7 @@ Type objective_function<Type>::operator() ()
     {
       XX = OneTimeStep(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar,
                        IsVirgin, Feqn2, ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,
-                       QRedsPar,MWhitesPar,VirginBio, CurrentBio);
+                       QRedsPar,MWhitesPar,VirginBio, CurrentBio, DDMult, DDpower, 0);
     } // year and season
 
   // Make growth curves for diagnostics
@@ -2750,7 +2868,7 @@ Type objective_function<Type>::operator() ()
     RecapNum.setZero(); NotReported.setZero(); PredTagSize.setZero();
     for (int SexPass=0; SexPass<Nsex; SexPass++)
       for (int GrpPass=0; GrpPass<NtagGroups; GrpPass++)
-        XX = TagDym(dataset,thedata, SexPass, GrpPass, N, ActSelex, ActReten, ActLegal, ActGrowth, ActMove, M, Hrate, QRedsPar, MWhitesPar, RecapNum, NotReported, TagLike1, TagLike2, PredTagSize);
+        XX = TagDym(dataset,thedata, SexPass, GrpPass, N, ActSelex, ActReten, ActLegal, ActGrowth, ActMove, M, Hrate, QRedsPar, MWhitesPar, RecapNum, NotReported, TagLike1, TagLike2, PredTagSize, DDMult);
   }
 
   // Legal Biomass by Year, Area, time step at the end of a time step
@@ -2858,7 +2976,7 @@ Type objective_function<Type>::operator() ()
   //// This is used as an output * //// ----------------------------------------------------------------------------------
   // Harvest Rate 2 off Hrate used in the catch equation
   // Sum Hrate across time steps and record by area (also do for catch to weight averaging)
-  HrateYA.setZero();
+  HrateYA.setZero();CatchYA.setZero();
   for (int Iyear=0;Iyear<Nyear;Iyear++){
     for (int Istep=0;Istep<Nstep;Istep++)   {
       for (int Ifleet=0;Ifleet<Nfleet;Ifleet++)  {
@@ -2910,7 +3028,10 @@ Type objective_function<Type>::operator() ()
   //Initial_pen = 0;
   for (int Iyear=RecYr1;Iyear<=RecYr2;Iyear++){
     Rec_Penal += log(SigmaR) + RecDevs(Iyear-RecYr1)*RecDevs(Iyear-RecYr1)/(2.0*SigmaR*SigmaR);
-    Rec_Penal_SumZero += 1.0*RecDevs(Iyear-RecYr1) ;  }
+    // Sum-to-zero only where the bias ramp is on (BiasMult > 0, i.e. data-informed years), weighted by the ramp.
+    // Uninformed years (outside the ramp) are left to the SigmaR penalty, which centres them on 0 (= R0),
+    // rather than being forced to offset the informed period. BiasMult and ActRecDev share the same index (incl. BurnIn).
+    Rec_Penal_SumZero += BiasMult(Iyear)*RecDevs(Iyear-RecYr1) ;  }
   Rec_Penal_SumZero = square(Rec_Penal_SumZero);
 
   Rec_Penal_Smooth = 0; // Keep sequential recruit devs close to each other
@@ -2947,7 +3068,7 @@ Type objective_function<Type>::operator() ()
   neglogL += LambdaTag2*sum(TagLike2);
 
   // add Penalties derived from parameter priors
-  neglogL += MainParPriorPen + RecParPriorPen + SelParPriorPen + EffParPriorPen + GrowParPriorPen + MoveParPriorPen + MovePen + LarParPriorPen;
+  neglogL += MainParPriorPen + RecParPriorPen + SelParPriorPen + EffParPriorPen + GrowParPriorPen + MoveParPriorPen + MovePen + LarParPriorPen + TempMParPriorPen;
 
   // Now do projections.
   // ProjType==1 (catch-based): dataset.Catch already holds the projected catch
@@ -2962,7 +3083,7 @@ Type objective_function<Type>::operator() ()
     for (int Iyear=Nyear;Iyear<Nyear+Nproj;Iyear++)
       for (int Istep=0;Istep<Nstep;Istep++)
       {
-        XX = OneTimeStep(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn2, ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,VirginBio, CurrentBio);
+        XX = OneTimeStep(dataset, N, Z, Hrate, ActSelex, ActReten, ActLegal, ActMove, WeightLen, M, Iyear, Istep, ActGrowth, RecruitFrac, Rbar, IsVirgin, Feqn2, ActRecruitAreaSexDist, ActRecruitLenDist,ActRecDev,MatBio,MatBioArea,RecruitmentByArea,BiasMult,SigmaR,QRedsPar,MWhitesPar,VirginBio, CurrentBio, DDMult, DDpower, 0);
       } // year and season
 
   // ── Post-projection summaries ───────────────────────────────────────────
@@ -3027,6 +3148,7 @@ Type objective_function<Type>::operator() ()
     REPORT(Z);
     REPORT(WeightLen);
     REPORT(M);
+    REPORT(MmultYr);
     REPORT(MWhitesPar);
     REPORT(QRedsPar);
 
@@ -3137,7 +3259,10 @@ Type objective_function<Type>::operator() ()
     REPORT(VirginBioAtLen);
     REPORT(BiasMult);
     REPORT(CurrentBio);
+    REPORT(DDMult);
+    REPORT(DDpower);
     REPORT(M);
+    REPORT(MmultYr);
     REPORT(MWhitesPar);
     REPORT(QRedsPar);
     REPORT(GrowthOut);
@@ -3146,8 +3271,11 @@ Type objective_function<Type>::operator() ()
     REPORT(SelParPriorPen);
     REPORT(EffParPriorPen);
     REPORT(GrowParPriorPen);
+    REPORT(TempMParPriorPen);
     REPORT(MoveParPriorPen);
     REPORT(MovePen);
+    REPORT(LarParPriorPen);
+    REPORT(RecSpat_Penal);
 
 
     REPORT(MainPars);
@@ -3163,6 +3291,7 @@ Type objective_function<Type>::operator() ()
     REPORT(RecSpatDevs);
     REPORT(MovePars);
     REPORT(GrowthPars);
+    REPORT(TemporalMPars);
     REPORT(Rec_Penal_SumZero);
 
 
